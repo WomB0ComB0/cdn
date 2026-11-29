@@ -208,7 +208,7 @@ curl -sS -X POST ${API_ORIGIN}/v1/media/upload \\
 
 ## Security Controls
 
-- **SVG / HTML / XML Sandboxing & Attachment Guard**: Any R2 object with \`svg\`, \`html\`, or \`xml\` MIME type is served with \`Content-Security-Policy: default-src 'none'; sandbox\`, active/zip/opaque types force \`Content-Disposition: attachment\`, and every response emits \`X-Content-Type-Options: nosniff\`.
+- **SVG / HTML / XML Sandboxing & Attachment Guard**: Only an allowlist of passive MIME types (raster images, audio/video, fonts, text, JSON, PDF) renders inline; every other type (SVG, HTML, XML/XSL, unknown or missing) is served with \`Content-Disposition: attachment\` and \`Content-Security-Policy: default-src 'none'; sandbox\`, and every response emits \`X-Content-Type-Options: nosniff\`.
 - **Quarantine & Path Traversal Guard**: \`AssetPath.parse\` rejects \`..\`, \`//\`, null bytes, bidi controls, and backslashes (\`400\`); unconfirmed \`staging/*\` presigned uploads are never servable (\`404\`).
 - **Per-Visitor Rate Limiting**: Tiered Cloudflare native \`ratelimits\` bindings keyed by constant-time verified \`X-Gateway-Proxy-Secret\` + \`X-Gateway-Client-IP\` (or edge \`CF-Connecting-IP\`); IPv4 clients key on the address, IPv6 clients on their /64 prefix, with bounded per-isolate sliding-window fallback and IETF \`RateLimit-*\` headers.
 
