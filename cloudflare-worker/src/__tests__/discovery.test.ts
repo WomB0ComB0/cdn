@@ -69,6 +69,27 @@ describe('cdn.mikeodnis.dev Live Console, Upload Studio PWA, and LLM/Security Di
     expect(desc.discovery.security).toBe('https://cdn.mikeodnis.dev/.well-known/security.txt');
   });
 
+  test('GET / and HEAD / send Vary: Accept on both the HTML and JSON variants', async () => {
+    const env = createMockEnv();
+
+    for (const method of ['GET', 'HEAD']) {
+      for (const accept of ['text/html', 'application/json', '']) {
+        const res = await worker.fetch(
+          new Request('https://cdn.mikeodnis.dev/', { method, headers: accept ? { Accept: accept } : {} }),
+          env,
+          ctx
+        );
+        expect(res.status, `${method} ${accept}`).toBe(200);
+        expect(res.headers.get('Vary'), `${method} ${accept}`).toBe('Accept');
+        expect(res.headers.get('Cache-Control'), `${method} ${accept}`).toBe('public, max-age=300');
+      }
+    }
+
+    // Single-representation routes don't negotiate on Accept, so they don't vary on it.
+    const upload = await worker.fetch(new Request('https://cdn.mikeodnis.dev/upload'), env, ctx);
+    expect(upload.headers.get('Vary')).toBeNull();
+  });
+
   test('serves Upload Studio PWA (/upload), manifest.webmanifest with Web Share Target, sw.js, and icon.svg', async () => {
     const env = createMockEnv();
 
