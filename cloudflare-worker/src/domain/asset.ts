@@ -119,8 +119,9 @@ export interface ImageTransform {
 const RASTER_SOURCE_EXT_RE = /\.(?:jpe?g|png|gif|webp|avif)$/i;
 const ENCODED_SEPARATOR_RE = /%(?:2f|5c)/i;
 // `%` left after the single decode would be decoded again by any later URL parser; `?` and `#` start a
-// query or fragment in imgproxy's source URL. None of them may reach the imgproxy source key.
-const IMAGE_KEY_FORBIDDEN_RE = /[%?#\\]/;
+// query or fragment in imgproxy's source URL. C1 controls and line/paragraph separators (which
+// UNSAFE_PATH_CHARS does not cover) are rejected too. None of them may reach the imgproxy source key.
+const IMAGE_KEY_FORBIDDEN_RE = /[%?#\\\u0080-\u009f\u2028\u2029]/;
 
 /**
  * Canonical object key for an /img/ request. AssetPath.parse has already percent-decoded the path

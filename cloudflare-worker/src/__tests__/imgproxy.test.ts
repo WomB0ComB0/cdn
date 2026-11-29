@@ -105,6 +105,14 @@ describe('canonical /img/ source keys', () => {
     expect(imgKeyStatus('https://cdn.test/img/assets/u1/pic%23.png')).toBe(400);
     expect(imgKeyStatus('https://cdn.test/img/assets/u1/pic%0A.png')).toBe(400);
     expect(imgKeyStatus('https://cdn.test/img/assets/u1/pic%7F.png')).toBe(400);
+    // C1 controls and Unicode line/paragraph separators.
+    expect(imgKeyStatus('https://cdn.test/img/assets/u1/pic%C2%80.png')).toBe(400);
+    expect(imgKeyStatus('https://cdn.test/img/assets/u1/pic%C2%85.png')).toBe(400);
+    expect(imgKeyStatus('https://cdn.test/img/assets/u1/pic%C2%9F.png')).toBe(400);
+    expect(imgKeyStatus('https://cdn.test/img/assets/u1/pic%E2%80%A8.png')).toBe(400);
+    expect(imgKeyStatus('https://cdn.test/img/assets/u1/pic%E2%80%A9.png')).toBe(400);
+    // Ordinary non-ASCII names are still accepted.
+    expect(imgKeyStatus('https://cdn.test/img/assets/u1/caf%C3%A9.png')).toBeNull();
   });
 
   test('requires the assets/ prefix after canonicalizing', () => {
