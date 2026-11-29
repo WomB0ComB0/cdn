@@ -79,9 +79,17 @@ bunx wrangler deploy
 ## Step 4: Optional `imgproxy` Sidecar (On-the-Fly `/img/assets/*` Transforms)
 
 If you enable `/img/assets/*` image transforms (`w` 1–4096, `h` 1–4096, `q` 1–100, `f=webp|avif|jpg|jpeg|png`):
-- Bind `imgproxy` to loopback (`127.0.0.1:8080`) or private mesh only — never expose it directly to the public internet.
-- Restrict `IMGPROXY_ALLOWED_SOURCES=s3://cdn/assets/` so `private/*` and `staging/*` objects can never be read through `imgproxy`.
-- The Worker enforces canonical `Accept` headers derived from explicit `f=` format and rejects upstream SVG responses with `502 Bad Gateway`.
+- Run imgproxy v4 from the pinned image in [`docker-compose.yml`](../docker-compose.yml) (`ghcr.io/imgproxy/imgproxy`). Bind it to loopback (`127.0.0.1:8080`) or a private mesh where possible.
+- Require signed URLs. Generate a hex key and salt (`openssl rand -hex 64` for each), set them as `IMGPROXY_KEY` / `IMGPROXY_SALT` on imgproxy, and upload the same values to the Worker:
+
+  ```bash
+  printf '%s' "$IMGPROXY_KEY" | bunx wrangler secret put IMGPROXY_KEY
+  printf '%s' "$IMGPROXY_SALT" | bunx wrangler secret put IMGPROXY_SALT
+  ```
+
+  The compose file refuses to start imgproxy without them, and the Worker answers `503` on `/img/*` until both secrets are set, so it never sends unsigned URLs.
+- Restrict sources with `IMGPROXY_S3_ALLOWED_BUCKETS=cdn` and `IMGPROXY_ALLOWED_SOURCES=s3://cdn/assets/` so `private/*`, `staging/*` and `quarantine/*` objects can never be read through `imgproxy`.
+- The Worker canonicalizes the source key (rejecting encoded slashes, leftover percent-escapes, `?`, `#`, `\` and dot segments), enforces canonical `Accept` headers derived from explicit `f=` format, and rejects upstream SVG responses with `502 Bad Gateway`.
 
 ---
 
