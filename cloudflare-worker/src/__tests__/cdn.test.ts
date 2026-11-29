@@ -56,6 +56,11 @@ function createMockEnv(objects: Record<string, MockEntry> = {}): WorkerEnv {
   };
 }
 
+// Throwaway imgproxy signing material, generated per run so no key-like literal lives in the repo.
+function randomHex(bytes: number): string {
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString('hex');
+}
+
 function signLikeGoMediaService(secret: string, path: string, expUnix: number): string {
   return createHmac('sha256', secret).update(`${path}:${expUnix}`).digest('base64url');
 }
@@ -327,6 +332,8 @@ describe('cdn-worker hexagonal architecture (cdn.mikeodnis.dev)', () => {
     const env: WorkerEnv = {
       ...createMockEnv(),
       IMGPROXY_URL: 'https://img.mikeodnis.dev',
+      IMGPROXY_KEY: randomHex(32),
+      IMGPROXY_SALT: randomHex(32),
     };
     const waited: Promise<unknown>[] = [];
     const ctx = { waitUntil(p: Promise<unknown>) { waited.push(p); } } as unknown as ExecutionContext;

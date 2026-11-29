@@ -1,27 +1,34 @@
 # Optional local/self-hosted imgproxy for on-the-fly /img/* image transforms.
 # Core API, Media Service, Hasura, and Gateway live in https://github.com/WomB0ComB0/api.
+#
+# imgproxy v4: https://github.com/imgproxy/imgproxy/releases/tag/v4.0.25
+# Config reference: https://docs.imgproxy.net/configuration/options
 
 services:
   imgproxy:
-    image: darthsim/imgproxy:v3.21
+    # Pinned to the multi-arch index digest of the v4.0.25 tag; bump tag and digest together.
+    image: ghcr.io/imgproxy/imgproxy:v4.0.25@sha256:cad8bfc8031d75efaeab622454f62a3e10dd1fe3a21056d40ab67aed812388cb
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
     environment:
-      IMGPROXY_KEY: ${IMGPROXY_KEY:-}
-      IMGPROXY_SALT: ${IMGPROXY_SALT:-}
+      # imgproxy turns signature checks off when no key/salt is set, so refuse to start without them.
+      # The Worker signs every /img/ request with the same hex values (Worker secrets IMGPROXY_KEY / IMGPROXY_SALT).
+      IMGPROXY_KEY: ${IMGPROXY_KEY:?IMGPROXY_KEY (hex) is required so imgproxy only serves signed URLs}
+      IMGPROXY_SALT: ${IMGPROXY_SALT:?IMGPROXY_SALT (hex) is required so imgproxy only serves signed URLs}
       IMGPROXY_USE_S3: "true"
       IMGPROXY_S3_ENDPOINT: ${R2_ENDPOINT:-}
       IMGPROXY_S3_REGION: auto
+      # Only the CDN bucket, and within it only public assets/*, so private/*, staging/* and quarantine/*
+      # can never be fetched through imgproxy.
+      IMGPROXY_S3_ALLOWED_BUCKETS: ${R2_BUCKET_NAME:-cdn}
+      IMGPROXY_ALLOWED_SOURCES: s3://${R2_BUCKET_NAME:-cdn}/assets/
       AWS_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
-      IMGPROXY_ENABLE_WEBP_DETECTION: "true"
+      IMGPROXY_AUTO_WEBP: "true"
       IMGPROXY_ENFORCE_WEBP: "true"
       IMGPROXY_QUALITY: "85"
-      IMGPROXY_GZIP_COMPRESSION: "6"
       IMGPROXY_MAX_SRC_FILE_SIZE: "52428800"
-      # Restrict imgproxy strictly to public assets/* so private/* and staging/* can never be fetched via imgproxy
-      IMGPROXY_ALLOWED_SOURCES: s3://${R2_BUCKET_NAME:-cdn}/assets/
       IMGPROXY_CACHE_CONTROL_PASSTHROUGH: "true"
     healthcheck:
       test: ["CMD", "imgproxy", "health"]

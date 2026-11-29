@@ -2,6 +2,7 @@ import {
   AssetPath,
   CdnError,
   type HttpMethod,
+  objectKeyToUrlPath,
   parseImageTransform,
   parseSignedRequest,
 } from '../domain/asset.js';
@@ -40,7 +41,8 @@ export class CdnService {
     const hasRange = request.headers.has('range');
     // Canonicalize cache key without query strings so ?cb=<random> cannot bypass Edge Cache and hammer R2.
     const reqUrl = new URL(request.url);
-    const cacheKey = new Request(`${reqUrl.origin}/${asset.objectKey}`, { method: 'GET' });
+    // Encode the key per segment so literal `%2e%2e` or `%2f` in a key cannot collapse onto another key's cache entry.
+    const cacheKey = new Request(`${reqUrl.origin}/${objectKeyToUrlPath(asset.objectKey)}`, { method: 'GET' });
     if (!hasRange && method === 'GET') {
       const cached = await this.deps.edgeCache.match(cacheKey);
       if (cached) {
@@ -82,11 +84,12 @@ export class CdnService {
       throw new CdnError(500, 'Signing secret not configured');
     }
 
+    const nowSeconds = this.deps.clock.nowSeconds();
     const signed = parseSignedRequest(
       asset,
       url.searchParams.get('sig'),
       url.searchParams.get('exp'),
-      this.deps.clock.nowSeconds()
+      nowSeconds
     );
 
     const valid = await this.deps.signatureVerifier.verify(
@@ -110,8 +113,11 @@ export class CdnService {
       throw new CdnError(404, 'Not Found');
     }
 
+    // Never let the browser keep serving a signed object after its signature has expired.
+    const remainingSeconds = Math.max(0, signed.expiresUnix - nowSeconds);
+    const maxAge = Math.min(this.deps.config.cacheTtlPrivate, remainingSeconds);
     return this.buildObjectResponse(object, method, request.headers.has('range'), {
-      cacheControl: `private, max-age=${this.deps.config.cacheTtlPrivate}, no-transform`,
+      cacheControl: `private, max-age=${maxAge}, no-transform`,
       cdnCacheControl: 'no-store',
       isPrivate: true,
     });
@@ -123,10 +129,8 @@ export class CdnService {
     asset: AssetPath,
     url: URL
   ): Promise<Response> {
-    if (!this.deps.imageProxy.isConfigured()) {
-      throw new CdnError(503, 'Image proxy not configured');
-    }
-
+    // Validate and canonicalize the key first so malformed or non-assets/* paths are rejected the same way
+    // whether or not imgproxy is configured.
     const transform = parseImageTransform(asset, {
       width: url.searchParams.get('w'),
       height: url.searchParams.get('h'),
@@ -134,9 +138,14 @@ export class CdnService {
       format: url.searchParams.get('f'),
     });
 
+    if (!this.deps.imageProxy.isConfigured()) {
+      throw new CdnError(503, 'Image proxy not configured');
+    }
+
     // Canonicalize cache key from sanitized transform params only so arbitrary ?cb= cannot bust Edge Cache / DoS imgproxy.
+    // The same canonical sourceKey is what imgproxy is asked to fetch, so cache entry and upstream object always match.
     const cacheKey = new Request(
-      `${url.origin}/img/${transform.sourceKey}?w=${transform.width}&h=${transform.height}&q=${transform.quality}&f=${transform.format}`,
+      `${url.origin}/img/${objectKeyToUrlPath(transform.sourceKey)}?w=${transform.width}&h=${transform.height}&q=${transform.quality}&f=${transform.format}`,
       { method: 'GET' }
     );
     if (method === 'GET') {
@@ -231,27 +240,72 @@ export class CdnService {
   }
 }
 
+// Media types a browser renders inline without ever running script from the CDN origin. Anything else
+// (HTML, SVG, XML/XSL, unknown or missing types) is served as a sandboxed download.
+const INLINE_SAFE_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/apng',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+  'video/mp4',
+  'video/webm',
+  'video/ogg',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/ogg',
+  'audio/wav',
+  'audio/webm',
+  'audio/flac',
+  'font/woff',
+  'font/woff2',
+  'font/ttf',
+  'font/otf',
+  'text/plain',
+  'text/css',
+  'text/javascript',
+  'application/javascript',
+  'application/json',
+  'application/pdf',
+]);
+
+// A single `type/subtype` of RFC 9110 token characters, surrounded only by HTTP whitespace (space, tab).
+const MEDIA_TYPE_ESSENCE_RE = /^[ \t]*([!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+)[ \t]*(?:;|$)/i;
+
+/**
+ * Returns the media type essence, or null when the header is not exactly one well-formed media type.
+ * Browsers split Content-Type on commas and use the last valid type, so a value such as
+ * `text/plain;a=b, text/html` must never be read as `text/plain`.
+ */
+function contentTypeEssence(raw: string | null): string | null {
+  if (!raw || raw.includes(',')) {
+    return null;
+  }
+  const match = MEDIA_TYPE_ESSENCE_RE.exec(raw);
+  return match ? match[1]!.toLowerCase() : null;
+}
+
 export function applySecurityHeaders(headers: Headers): void {
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-  const contentType = (headers.get('Content-Type') || '').toLowerCase();
-  if (contentType.includes('svg') || contentType.includes('html') || contentType.includes('xml')) {
-    // Prevent Stored XSS when rendering user-uploaded SVGs/XML/HTML directly on the CDN origin
+  if (!headers.get('Content-Type')) {
+    headers.set('Content-Type', 'application/octet-stream');
+  }
+  const essence = contentTypeEssence(headers.get('Content-Type'));
+
+  if (essence === null || !INLINE_SAFE_CONTENT_TYPES.has(essence)) {
+    // Force download and sandbox anything that could become an active document on the CDN origin.
+    // Subresource loads (<img>, <script>, @font-face) ignore Content-Disposition, so embedding still works.
+    headers.set('Content-Disposition', 'attachment');
     headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
-  } else if (contentType.includes('application/pdf')) {
+  } else if (essence === 'application/pdf') {
     // Restrict PDF responses from executing HTML/form/script contexts while keeping native PDF viewing functional
     headers.set('Content-Security-Policy', "default-src 'none'; base-uri 'none'; form-action 'none'");
-  }
-  if (
-    contentType.includes('text/html') ||
-    contentType.includes('xhtml') ||
-    contentType.includes('application/xml') ||
-    contentType.includes('text/xml') ||
-    contentType.includes('application/zip') ||
-    contentType.includes('application/octet-stream')
-  ) {
-    // Force download instead of inline browser execution/rendering for active or opaque payloads
-    headers.set('Content-Disposition', 'attachment');
   }
 }
 

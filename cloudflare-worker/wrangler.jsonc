@@ -54,6 +54,8 @@
     "CACHE_TTL_PRIVATE": "3600"
   }
   // Secrets (set via: bunx wrangler secret put SIGNING_SECRET)
+  // /img/ transforms also need IMGPROXY_KEY and IMGPROXY_SALT (hex, identical to the imgproxy
+  // service's values); without both, /img/ answers 503 and never sends an unsigned URL.
   // Once mikeodnis.dev DNS zone is on Cloudflare, attach the custom domain:
   // "routes": [{ "pattern": "cdn.mikeodnis.dev", "custom_domain": true }]
 }
