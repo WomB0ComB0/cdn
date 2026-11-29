@@ -10,9 +10,15 @@
  * On detection with `--quarantine`, atomically copies the object to `quarantine/<key>` (unservable by
  * `cdn-worker`), deletes the live key, and optionally purges Cloudflare Zone Cache (`--purge-cache`).
  *
+ * The printed report and `--report=<path>` are redacted (see `lib/scan-report.ts`), because the nightly
+ * job's log and artifact are public: findings outside `assets/` carry only an HMAC ref and reason
+ * categories. `--private-report=<path>` additionally writes the unredacted report for a local run; it
+ * is refused in CI. Set SCAN_REPORT_REF_KEY (32+ characters) to make refs match across runs.
+ *
  * Usage:
  *   bun run scan-r2-bucket.ts --dry-run
  *   bun run scan-r2-bucket.ts --quarantine --purge-cache --fail-on-findings
+ *   bun run scan-r2-bucket.ts --dry-run --private-report=./r2-private-report.json   # local only
  */
 
 import fs from 'node:fs';
@@ -32,28 +38,15 @@ import {
   runYaraScan,
   scanBufferSecurity,
 } from './lib/security-scanner.js';
-
-interface ScanFinding {
-  readonly key: string;
-  readonly size: number;
-  readonly sha256: string;
-  readonly reasons: readonly string[];
-  readonly quarantined: boolean;
-}
-
-interface ScanReport {
-  readonly scannedAt: string;
-  readonly bucket: string;
-  readonly prefixes: readonly string[];
-  readonly totalScanned: number;
-  readonly skippedOversized: number;
-  readonly clamavAvailable: boolean;
-  readonly yaraAvailable: boolean;
-  readonly dryRun: boolean;
-  readonly quarantinedCount: number;
-  readonly purgedUrls: readonly string[];
-  readonly findings: readonly ScanFinding[];
-}
+import {
+  assertPrivateReportAllowed,
+  describeError,
+  privateReport,
+  publishReport,
+  resolveRefKey,
+  type ScanFinding,
+  type ScanReport,
+} from './lib/scan-report.js';
 
 const MAX_SCAN_OBJECT_BYTES = 50 * 1024 * 1024; // 50 MiB cap per object
 const CDN_PUBLIC_ORIGIN = (process.env['CDN_BASE_URL'] || 'https://cdn.mikeodnis.dev').replace(
@@ -168,6 +161,12 @@ async function main(): Promise<void> {
   const yaraRulesPath = getArgValue('--yara-rules=');
   const limitRaw = getArgValue('--limit=');
   const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 0;
+  const reportOut = getArgValue('--report=');
+  const privateReportOut = getArgValue('--private-report=');
+  if (privateReportOut) {
+    assertPrivateReportAllowed(process.env);
+  }
+  const refKey = resolveRefKey(process.env);
 
   const accountId = requireEnv('R2_ACCOUNT_ID', 'CLOUDFLARE_ACCOUNT_ID');
   const accessKeyId = requireEnv('R2_ACCESS_KEY_ID');
@@ -279,11 +278,18 @@ async function main(): Promise<void> {
     findings,
   };
 
-  console.log(JSON.stringify(report, null, 2));
-
-  const reportOut = getArgValue('--report=');
+  // The job log and the uploaded artifact are public, so both get only the redacted report.
+  const published = JSON.stringify(publishReport(report, refKey), null, 2);
+  console.log(published);
   if (reportOut) {
-    fs.writeFileSync(path.resolve(reportOut), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(path.resolve(reportOut), `${published}\n`, 'utf8');
+  }
+  if (privateReportOut) {
+    fs.writeFileSync(
+      path.resolve(privateReportOut),
+      `${JSON.stringify(privateReport(report, refKey), null, 2)}\n`,
+      { encoding: 'utf8', mode: 0o600 }
+    );
   }
 
   if (failOnFindings && findings.length > 0) {
@@ -292,6 +298,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error('R2 continuous security scan failed:', error);
+  // Name and message only: an S3 error object can carry the object key from the response body.
+  console.error('R2 continuous security scan failed:', describeError(error));
   process.exit(1);
 });
