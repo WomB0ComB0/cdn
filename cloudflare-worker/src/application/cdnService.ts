@@ -274,8 +274,20 @@ const INLINE_SAFE_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'application/pdf',
 ]);
 
-function contentTypeEssence(raw: string | null): string {
-  return (raw || '').split(';')[0]!.trim().toLowerCase();
+// A single `type/subtype` of RFC 9110 token characters, surrounded only by HTTP whitespace (space, tab).
+const MEDIA_TYPE_ESSENCE_RE = /^[ \t]*([!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+)[ \t]*(?:;|$)/i;
+
+/**
+ * Returns the media type essence, or null when the header is not exactly one well-formed media type.
+ * Browsers split Content-Type on commas and use the last valid type, so a value such as
+ * `text/plain;a=b, text/html` must never be read as `text/plain`.
+ */
+function contentTypeEssence(raw: string | null): string | null {
+  if (!raw || raw.includes(',')) {
+    return null;
+  }
+  const match = MEDIA_TYPE_ESSENCE_RE.exec(raw);
+  return match ? match[1]!.toLowerCase() : null;
 }
 
 export function applySecurityHeaders(headers: Headers): void {
@@ -286,7 +298,7 @@ export function applySecurityHeaders(headers: Headers): void {
   }
   const essence = contentTypeEssence(headers.get('Content-Type'));
 
-  if (!INLINE_SAFE_CONTENT_TYPES.has(essence)) {
+  if (essence === null || !INLINE_SAFE_CONTENT_TYPES.has(essence)) {
     // Force download and sandbox anything that could become an active document on the CDN origin.
     // Subresource loads (<img>, <script>, @font-face) ignore Content-Disposition, so embedding still works.
     headers.set('Content-Disposition', 'attachment');

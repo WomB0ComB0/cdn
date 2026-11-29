@@ -34,6 +34,26 @@ describe('applySecurityHeaders inline allowlist', () => {
     expect(headers.get('X-Content-Type-Options')).toBe('nosniff');
   });
 
+  test.each([
+    // Browsers use the last valid comma-separated type, so these would render as HTML.
+    'text/plain;charset=gbk, text/html',
+    'image/png;x=y, text/html',
+    'image/png, text/html',
+    'text/plain;a=",", text/html',
+    // Only space and tab are HTTP whitespace; anything else makes the type unparseable to a browser.
+    '\fimage/png',
+    'text/plain\v',
+    'image/png ',
+    'image/png extra',
+    '/png',
+    'image/',
+  ])('serves malformed or multi-valued type %p as a sandboxed attachment', (contentType) => {
+    const headers = headersFor(contentType);
+    expect(headers.get('Content-Disposition')).toBe('attachment');
+    expect(headers.get('Content-Security-Policy')).toBe(SANDBOX_CSP);
+    expect(headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+
   test('treats a missing Content-Type as opaque bytes', () => {
     const headers = headersFor(null);
     expect(headers.get('Content-Type')).toBe('application/octet-stream');
@@ -50,9 +70,11 @@ describe('applySecurityHeaders inline allowlist', () => {
     'audio/mpeg',
     'font/woff2',
     'text/plain; charset=utf-8',
+    'text/plain ;charset="utf-8"',
+    '\timage/png\t',
     'text/css',
     'application/json',
-  ])('renders %s inline', (contentType) => {
+  ])('renders %p inline', (contentType) => {
     const headers = headersFor(contentType);
     expect(headers.get('Content-Disposition')).toBeNull();
     expect(headers.get('Content-Security-Policy')).toBeNull();
