@@ -120,6 +120,7 @@ function staticResponse(
     cors?: boolean;
     csp?: string;
     linkHeader?: boolean;
+    vary?: string;
   }
 ): Response {
   const headers = new Headers({
@@ -141,6 +142,9 @@ function staticResponse(
   }
   if (options.linkHeader) {
     headers.set('Link', CDN_LINK_HEADER);
+  }
+  if (options.vary) {
+    headers.set('Vary', options.vary);
   }
   if (body instanceof Uint8Array) {
     headers.set('Content-Length', String(body.byteLength));
@@ -199,20 +203,23 @@ export function createRouter(
 
       const method: HttpMethod = request.method;
 
-      // Static Live Console landing page, Upload Studio PWA, and LLM/AEO/security discovery routes
+      // Static Live Console landing page, Upload Studio PWA, and LLM/AEO/security discovery routes.
+      // `/` serves HTML or the JSON descriptor depending on Accept, so both variants send
+      // `Vary: Accept` and a shared cache keeps them apart.
       if (path === '/' || path === '') {
         if (prefersJson(request)) {
           return staticResponse(
             method,
             JSON.stringify(CDN_SERVICE_DESCRIPTOR, null, 2),
             'application/json; charset=utf-8',
-            { cacheControl: 'public, max-age=300', corp: 'cross-origin', linkHeader: true }
+            { cacheControl: 'public, max-age=300', corp: 'cross-origin', linkHeader: true, vary: 'Accept' }
           );
         }
         return staticResponse(method, renderCdnHomePage(), 'text/html; charset=utf-8', {
           cacheControl: 'public, max-age=300',
           csp: CSP_HTML_HOME,
           linkHeader: true,
+          vary: 'Accept',
         });
       }
 

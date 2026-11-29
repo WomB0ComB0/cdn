@@ -54,6 +54,8 @@ jobs:
           CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           MALWAREBAZAAR_AUTH_KEY: ${{ secrets.MALWAREBAZAAR_AUTH_KEY }}
+          # Optional (32+ characters): keeps the redacted report's HMAC refs stable across runs.
+          SCAN_REPORT_REF_KEY: ${{ secrets.SCAN_REPORT_REF_KEY }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
         run: |
           set -euo pipefail
@@ -67,7 +69,10 @@ jobs:
             bun scan-r2-bucket.ts --quarantine --purge-cache --report=../r2-security-report.json --fail-on-findings
           fi
 
-      - name: Upload security scan report artifact
+      # This repository is public, so the job log and this artifact are public too. scan-r2-bucket.ts
+      # prints and writes only the redacted report: findings outside assets/ carry an HMAC ref and
+      # reason categories, never the object key, size or SHA-256. Never add --private-report here.
+      - name: Upload redacted security scan report artifact
         if: always() && hashFiles('r2-security-report.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

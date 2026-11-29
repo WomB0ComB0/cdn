@@ -53,8 +53,18 @@ export const CDN_MANIFEST_JSON = JSON.stringify(
   2
 );
 
-export const CDN_SW_JS = `const SHELL_CACHE = 'mike-cdn-shell-v1';
+// The Web Share Target handoff below stashes a shared file for /upload. A share from the OS arrives
+// as a POST navigation to /upload-share, and an auto-submitted form on any other site sends the same
+// POST navigation. This worker cannot tell the two apart. The manifest's share_target is static, so
+// it cannot carry a per-share token, and the browser adds Origin and the Sec-Fetch-* headers only
+// after the fetch event, so event.request never has them (Fetch Metadata, "Integration with Fetch":
+// https://w3c.github.io/webappsec-fetch-metadata/). The worker therefore only stores the file with a
+// timestamp. /upload shows it, private by default, and uploads it only when the signed-in user
+// chooses Upload.
+export const CDN_SW_JS = `const SHELL_CACHE = 'mike-cdn-shell-v2';
 const SHARE_CACHE = 'mike-cdn-share-v1';
+const SHARED_FILE_KEY = '/_shared-file';
+const MAX_SHARE_BYTES = 100 * 1024 * 1024;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -64,27 +74,36 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  // Drop shell caches from older versions so an old copy of /upload is never served offline.
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith('mike-cdn-shell-') && key !== SHELL_CACHE).map((key) => caches.delete(key))))
+      .catch(() => undefined)
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Android / Desktop Web Share Target handoff: stash shared file in Cache API and open /upload?shared=1
+  // Web Share Target handoff: store the shared file and open /upload?shared=1. Any site can send
+  // this POST, so the file is only stored here; /upload asks the user before uploading it.
   if (event.request.method === 'POST' && url.pathname === '/upload-share') {
     event.respondWith((async () => {
       try {
+        const cache = await caches.open(SHARE_CACHE);
+        await cache.delete(SHARED_FILE_KEY);
         const formData = await event.request.formData();
         const file = formData.get('file');
-        if (file && typeof file === 'object' && 'arrayBuffer' in file && file.size > 0 && file.size <= 100 * 1024 * 1024) {
-          const cache = await caches.open(SHARE_CACHE);
+        if (file && typeof file === 'object' && 'arrayBuffer' in file && file.size > 0 && file.size <= MAX_SHARE_BYTES) {
           const buf = await file.arrayBuffer();
           const headers = new Headers({
             'Content-Type': file.type || 'application/octet-stream',
             'X-Shared-Filename': encodeURIComponent(file.name || 'shared-upload'),
+            'X-Shared-At': String(Date.now()),
           });
-          await cache.put('/_shared-file', new Response(buf, { headers }));
+          await cache.put(SHARED_FILE_KEY, new Response(buf, { headers }));
         }
       } catch {
         // Ignore share parse failure and still open /upload
@@ -442,6 +461,28 @@ export function renderUploadStudioPage(): string {
       </section>
 
       <section id="studio-card" class="grid hidden">
+        <div id="share-card" class="tile hidden" role="region" aria-labelledby="share-title">
+          <span class="label-mono">Shared file · not uploaded yet</span>
+          <h2 id="share-title" style="margin:0.2rem 0 0.4rem">Review this file before uploading</h2>
+          <p style="margin:0 0 0.75rem">A file was shared to Upload Studio from another app or website. Nothing is uploaded until you choose <strong>Upload</strong>. If you did not share it, choose <strong>Discard</strong>.</p>
+          <div class="asset-card">
+            <div class="asset-meta">
+              <div class="asset-name" id="share-name"></div>
+              <div class="asset-sub" id="share-meta"></div>
+              <div class="asset-sub hidden" id="share-error" style="color:var(--down)"></div>
+            </div>
+            <div class="row">
+              <label class="label-mono" for="share-visibility">Visibility</label>
+              <select id="share-visibility" style="width:auto">
+                <option value="private" selected>Private (/private/ + HMAC)</option>
+                <option value="public">Public (/assets/)</option>
+              </select>
+              <button id="share-upload-btn" type="button" class="btn btn-sm btn-brand" disabled>Upload</button>
+              <button id="share-discard-btn" type="button" class="btn btn-sm">Discard</button>
+            </div>
+          </div>
+        </div>
+
         <div class="tile">
           <div class="hero" style="margin-bottom:0.75rem">
             <div>
@@ -495,8 +536,14 @@ export function renderUploadStudioPage(): string {
     const API = '${API_ORIGIN}';
     const CDN = '${CDN_ORIGIN}';
     const STORAGE_KEY = 'mike_cdn_session_v1';
+    // Written by /sw.js when a file is shared to /upload-share. Any site can trigger that share, so a
+    // stored file is only shown here and uploaded after the user chooses Upload.
+    const SHARE_CACHE = 'mike-cdn-share-v1';
+    const SHARED_FILE_KEY = '/_shared-file';
+    const SHARE_MAX_AGE_MS = 10 * 60 * 1000;
 
     let session = null;
+    let pendingShare = null;
     let assets = [];
     let deferredPrompt = null;
 
@@ -694,7 +741,7 @@ export function renderUploadStudioPage(): string {
       return null;
     }
 
-    async function uploadFile(file) {
+    async function uploadFile(file, visibility = $('visibility').value) {
       const row = document.createElement('div');
       row.className = 'asset-card';
       row.innerHTML = '<div class="asset-meta"><div class="asset-name"></div><div class="asset-sub">Validating signature…</div></div>';
@@ -713,7 +760,7 @@ export function renderUploadStudioPage(): string {
 
         const form = new FormData();
         form.append('file', file, file.name);
-        form.append('visibility', $('visibility').value);
+        form.append('visibility', visibility === 'private' ? 'private' : 'public');
 
         const res = await apiFetch('/v1/media/upload', { method: 'POST', body: form });
         const data = await res.json().catch(() => ({}));
@@ -816,22 +863,79 @@ export function renderUploadStudioPage(): string {
       renderAssets();
     }
 
-    async function consumeSharedFile() {
-      if (!new URLSearchParams(location.search).has('shared')) return;
+    const isFreshShare = (sharedAt, now) => {
+      const t = Number(sharedAt);
+      return Number.isFinite(t) && t > 0 && t <= now + 60 * 1000 && now - t <= SHARE_MAX_AGE_MS;
+    };
+    const BIDI_OR_CTRL_ALL_RE = new RegExp(BIDI_OR_CTRL_RE.source, 'g');
+    const displayName = (name) => name.replace(BIDI_OR_CTRL_ALL_RE, '\\uFFFD');
+
+    async function clearStoredShare() {
       if (!('caches' in window)) return;
       try {
-        const cache = await caches.open('mike-cdn-share-v1');
-        const res = await cache.match('/_shared-file');
+        await caches.delete(SHARE_CACHE);
+      } catch {
+        // Nothing stored, or Cache API unavailable
+      }
+    }
+
+    function hideShareCard() {
+      pendingShare = null;
+      $('share-card').classList.add('hidden');
+      $('share-error').classList.add('hidden');
+      $('share-error').textContent = '';
+    }
+
+    async function showSharedFile(file) {
+      pendingShare = file;
+      $('share-name').textContent = displayName(file.name);
+      $('share-meta').textContent = [fmtBytes(file.size), file.type || 'unknown type'].join(' · ');
+      $('share-visibility').value = 'private';
+      $('share-upload-btn').disabled = true;
+      $('share-card').classList.remove('hidden');
+      const validationErr = await preflightValidateFile(file);
+      if (pendingShare !== file) return;
+      if (validationErr) {
+        $('share-error').textContent = 'Cannot upload: ' + validationErr;
+        $('share-error').classList.remove('hidden');
+        return;
+      }
+      $('share-upload-btn').disabled = false;
+    }
+
+    // Reads a file handed over by /sw.js and asks the user what to do with it. Never uploads by itself.
+    async function consumeSharedFile() {
+      if (!new URLSearchParams(location.search).has('shared')) return;
+      history.replaceState(null, '', '/upload');
+      if (!('caches' in window)) return;
+      try {
+        const cache = await caches.open(SHARE_CACHE);
+        const res = await cache.match(SHARED_FILE_KEY);
+        await cache.delete(SHARED_FILE_KEY);
         if (!res) return;
+        if (!isFreshShare(res.headers.get('X-Shared-At'), Date.now())) {
+          toast('Discarded an expired shared file');
+          return;
+        }
         const blob = await res.blob();
         const name = decodeURIComponent(res.headers.get('X-Shared-Filename') || 'shared-upload');
-        await cache.delete('/_shared-file');
-        history.replaceState(null, '', '/upload');
-        uploadFile(new File([blob], name, { type: blob.type }));
+        await showSharedFile(new File([blob], name, { type: blob.type }));
       } catch {
         // Ignore share handoff failure
       }
     }
+
+    $('share-upload-btn').onclick = () => {
+      const file = pendingShare;
+      if (!file || !session?.access_token || $('share-upload-btn').disabled) return;
+      const visibility = $('share-visibility').value === 'public' ? 'public' : 'private';
+      hideShareCard();
+      uploadFile(file, visibility);
+    };
+    $('share-discard-btn').onclick = () => {
+      hideShareCard();
+      toast('Discarded shared file');
+    };
 
     $('login-form').onsubmit = async (e) => {
       e.preventDefault();
@@ -855,6 +959,8 @@ export function renderUploadStudioPage(): string {
 
     $('logout-btn').onclick = async () => {
       const rt = session?.refresh_token;
+      hideShareCard();
+      clearStoredShare();
       saveSession(null);
       if (rt) {
         fetch(API + '/v1/core/auth/logout', {
