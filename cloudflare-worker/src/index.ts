@@ -22,6 +22,9 @@ export interface WorkerEnv {
   SIGNING_SECRET?: string;
   GATEWAY_PROXY_SECRET?: string;
   IMGPROXY_URL?: string;
+  // Hex-encoded imgproxy URL-signing key and salt (Worker secrets; must equal imgproxy's IMGPROXY_KEY / IMGPROXY_SALT)
+  IMGPROXY_KEY?: string;
+  IMGPROXY_SALT?: string;
   CACHE_TTL_IMMUTABLE?: string;
   CACHE_TTL_PRIVATE?: string;
   RATE_LIMIT_ASSETS?: CfRateLimitBinding;
@@ -35,7 +38,10 @@ export default {
       objectStore: new R2ObjectStore(env.R2_BUCKET),
       edgeCache: new CloudflareEdgeCache(caches.default, (p) => ctx.waitUntil(p)),
       signatureVerifier: new HmacSignatureVerifier(env.SIGNING_SECRET || ''),
-      imageProxy: new ImgproxyClient(env.IMGPROXY_URL, env.R2_BUCKET_NAME),
+      imageProxy: new ImgproxyClient(env.IMGPROXY_URL, env.R2_BUCKET_NAME, {
+        keyHex: env.IMGPROXY_KEY,
+        saltHex: env.IMGPROXY_SALT,
+      }),
       clock: { nowSeconds: () => Math.floor(Date.now() / 1000) },
       config: {
         cacheTtlImmutable: Number(env.CACHE_TTL_IMMUTABLE) || DEFAULT_CACHE_TTL_IMMUTABLE,

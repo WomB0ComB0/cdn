@@ -221,7 +221,7 @@ curl -sS -X POST ${API_ORIGIN}/v1/media/upload \\
 - \`415 Unsupported Media Type\`: Non-raster file requested under \`/img/assets/*\`.
 - \`429 Too Many Requests\`: Tier rate limit exceeded (check \`Retry-After\` and \`RateLimit-Reset\`).
 - \`502 Bad Gateway\` / \`504 Gateway Timeout\`: Upstream \`imgproxy\` error, non-raster content type, or 10s timeout.
-- \`503 Service Unavailable\`: \`IMGPROXY_URL\` not configured for \`/img/\` requests.
+- \`503 Service Unavailable\`: \`IMGPROXY_URL\` or the imgproxy URL-signing secrets not configured for \`/img/\` requests.
 `;
 
 export const CDN_OPENAPI_YAML = `openapi: 3.1.0

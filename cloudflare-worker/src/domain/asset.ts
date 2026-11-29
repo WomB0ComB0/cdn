@@ -117,25 +117,61 @@ export interface ImageTransform {
 }
 
 const RASTER_SOURCE_EXT_RE = /\.(?:jpe?g|png|gif|webp|avif)$/i;
+const ENCODED_SEPARATOR_RE = /%(?:2f|5c)/i;
+// `%` left after the single decode would be decoded again by any later URL parser; `?` and `#` start a
+// query or fragment in imgproxy's source URL. None of them may reach the imgproxy source key.
+const IMAGE_KEY_FORBIDDEN_RE = /[%?#\\]/;
+
+/**
+ * Canonical object key for an /img/ request. AssetPath.parse has already percent-decoded the path
+ * exactly once; anything that would make another decoder (the edge cache URL parser, imgproxy) resolve
+ * the key differently is rejected rather than normalised, so every consumer sees the same key.
+ */
+export function canonicalImageSourceKey(asset: AssetPath): ObjectKey {
+  if (ENCODED_SEPARATOR_RE.test(asset.pathname)) {
+    throw new CdnError(400, 'Bad Request');
+  }
+
+  const sourceKey = asset.objectKey.startsWith('img/')
+    ? asset.objectKey.slice('img/'.length)
+    : asset.objectKey;
+
+  if (IMAGE_KEY_FORBIDDEN_RE.test(sourceKey) || UNSAFE_PATH_CHARS.test(sourceKey)) {
+    throw new CdnError(400, 'Bad Request');
+  }
+
+  const segments = sourceKey.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    throw new CdnError(400, 'Bad Request');
+  }
+
+  // Fail-closed allowlist: only public raster assets/* images may ever be sent to imgproxy.
+  if (segments.length < 2 || segments[0] !== 'assets') {
+    throw new CdnError(403, 'Forbidden');
+  }
+
+  return unsafeBrand<'ObjectKey', string>(sourceKey);
+}
+
+/**
+ * Encodes each key segment so the WHATWG URL parser used for edge cache keys cannot reinterpret
+ * percent sequences or dot segments that are literal characters in the object key.
+ */
+export function objectKeyToUrlPath(key: string): string {
+  return key.split('/').map(encodeURIComponent).join('/');
+}
 
 export function parseImageTransform(
   asset: AssetPath,
   query: { width?: string | null; height?: string | null; quality?: string | null; format?: string | null }
 ): ImageTransform {
-  const sourceKey = asset.objectKey.startsWith('img/')
-    ? asset.objectKey.slice('img/'.length)
-    : asset.objectKey;
-
-  // Fail-closed allowlist: only public raster assets/* images may ever be sent to imgproxy.
-  if (!isNonEmptyString(sourceKey) || !sourceKey.startsWith('assets/')) {
-    throw new CdnError(403, 'Forbidden');
-  }
+  const sourceKey = canonicalImageSourceKey(asset);
   if (!RASTER_SOURCE_EXT_RE.test(sourceKey)) {
     throw new CdnError(415, 'Unsupported image format for transform');
   }
 
   return {
-    sourceKey: unsafeBrand<'ObjectKey', string>(sourceKey),
+    sourceKey,
     width: sanitizeDimension(query.width),
     height: sanitizeDimension(query.height),
     quality: sanitizeQuality(query.quality),

@@ -2,6 +2,7 @@ import {
   AssetPath,
   CdnError,
   type HttpMethod,
+  objectKeyToUrlPath,
   parseImageTransform,
   parseSignedRequest,
 } from '../domain/asset.js';
@@ -40,7 +41,8 @@ export class CdnService {
     const hasRange = request.headers.has('range');
     // Canonicalize cache key without query strings so ?cb=<random> cannot bypass Edge Cache and hammer R2.
     const reqUrl = new URL(request.url);
-    const cacheKey = new Request(`${reqUrl.origin}/${asset.objectKey}`, { method: 'GET' });
+    // Encode the key per segment so literal `%2e%2e` or `%2f` in a key cannot collapse onto another key's cache entry.
+    const cacheKey = new Request(`${reqUrl.origin}/${objectKeyToUrlPath(asset.objectKey)}`, { method: 'GET' });
     if (!hasRange && method === 'GET') {
       const cached = await this.deps.edgeCache.match(cacheKey);
       if (cached) {
@@ -123,10 +125,8 @@ export class CdnService {
     asset: AssetPath,
     url: URL
   ): Promise<Response> {
-    if (!this.deps.imageProxy.isConfigured()) {
-      throw new CdnError(503, 'Image proxy not configured');
-    }
-
+    // Validate and canonicalize the key first so malformed or non-assets/* paths are rejected the same way
+    // whether or not imgproxy is configured.
     const transform = parseImageTransform(asset, {
       width: url.searchParams.get('w'),
       height: url.searchParams.get('h'),
@@ -134,9 +134,14 @@ export class CdnService {
       format: url.searchParams.get('f'),
     });
 
+    if (!this.deps.imageProxy.isConfigured()) {
+      throw new CdnError(503, 'Image proxy not configured');
+    }
+
     // Canonicalize cache key from sanitized transform params only so arbitrary ?cb= cannot bust Edge Cache / DoS imgproxy.
+    // The same canonical sourceKey is what imgproxy is asked to fetch, so cache entry and upstream object always match.
     const cacheKey = new Request(
-      `${url.origin}/img/${transform.sourceKey}?w=${transform.width}&h=${transform.height}&q=${transform.quality}&f=${transform.format}`,
+      `${url.origin}/img/${objectKeyToUrlPath(transform.sourceKey)}?w=${transform.width}&h=${transform.height}&q=${transform.quality}&f=${transform.format}`,
       { method: 'GET' }
     );
     if (method === 'GET') {
