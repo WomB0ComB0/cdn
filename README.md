@@ -145,7 +145,7 @@ Pushing an annotated SemVer tag (`vX.Y.Z`) or triggering `workflow_dispatch` run
 
 | Control | Implementation | Protection / Benefit |
 | :--- | :--- | :--- |
-| **Tiered Per-Visitor Edge Rate Limiting** | [`rateLimit.ts`](./cloudflare-worker/src/domain/rateLimit.ts) + [`cfRateLimiter.ts`](./cloudflare-worker/src/adapters/cfRateLimiter.ts) | Native Cloudflare `ratelimits` bindings (`/img/*` 60/60s, `/private/*` 120/60s, `/assets/*` 300/60s) keyed by constant-time verified `X-Gateway-Proxy-Secret` + `X-Gateway-Client-IP` behind Railway Caddy (falling back to edge `CF-Connecting-IP`), bounded weighted sliding-window isolate fallback, and IETF `RateLimit-*` + `Retry-After` headers |
+| **Tiered Per-Visitor Edge Rate Limiting** | [`rateLimit.ts`](./cloudflare-worker/src/domain/rateLimit.ts) + [`cfRateLimiter.ts`](./cloudflare-worker/src/adapters/cfRateLimiter.ts) | Native Cloudflare `ratelimits` bindings (`/img/*` 60/60s, `/private/*` 120/60s, `/assets/*` 300/60s) keyed by constant-time verified `X-Gateway-Proxy-Secret` + `X-Gateway-Client-IP` behind Railway Caddy (falling back to edge `CF-Connecting-IP`), with IPv4 clients keyed by address and IPv6 clients by /64 prefix ([`clientIp.ts`](./cloudflare-worker/src/domain/clientIp.ts)), bounded weighted sliding-window isolate fallback, and IETF `RateLimit-*` + `Retry-After` headers |
 | **SVG / XML Sandboxing & Attachment Guard** | [`cdnService.ts`](./cloudflare-worker/src/application/cdnService.ts) | Emits `Content-Security-Policy: default-src 'none'; sandbox` on SVG/XML/HTML, `Content-Disposition: attachment` on active/zip/opaque types, and `X-Content-Type-Options: nosniff` on every response (incl. `404`/`405`/errors) |
 | **Isolate-Cached HMAC Verification & Private Hygiene** | [`hmacSignatureVerifier.ts`](./cloudflare-worker/src/adapters/hmacSignatureVerifier.ts) + [`cdnService.ts`](./cloudflare-worker/src/application/cdnService.ts) | Pre-crypto regex bounds on `exp`/`sig`, isolate-cached WebCrypto `CryptoKey` + `timingSafeEqual`, plus `CDN-Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Robots-Tag: noindex, nofollow` on `/private/*` |
 | **Path Traversal, Quarantine & Transform Allowlist** | [`asset.ts`](./cloudflare-worker/src/domain/asset.ts) + [`cdnService.ts`](./cloudflare-worker/src/application/cdnService.ts) | Rejects malformed percent-encoding, `..`, `//`, `\`, NUL & bidi runes (`400`); unconfirmed `staging/*` objects are never servable (`404`); `/img/*` fail-closes to raster `assets/*` only (`403` on non-`assets/*`, `415` on SVG/PDF/ZIP), derives canonical `Accept` from explicit `f`, strips query-busters from edge cache keys, and rejects upstream SVG (`502`) |
@@ -175,7 +175,7 @@ Pushing an annotated SemVer tag (`vX.Y.Z`) or triggering `workflow_dispatch` run
 | Route | Methods | Behavior |
 | :--- | :--- | :--- |
 | `/` | `GET`, `HEAD` | Content-negotiated: Live Console HTML docs + live `/health/metrics` + JSON-LD (`SoftwareApplication`, `FAQPage`) for browsers; JSON service descriptor for `Accept: application/json` clients |
-| `/docs` | `GET`, `HEAD` | Interactive **Scalar OpenAPI 3.1** visualizer rendering `/openapi.yaml` (`deepSpace` dark theme) |
+| `/docs` | `GET`, `HEAD` | Interactive **Scalar OpenAPI 3.1** visualizer rendering `/openapi.yaml` (`deepSpace` dark theme); the Scalar bundle is pinned to one version with SRI, and the CSP allows only that script URL |
 | `/upload` | `GET`, `HEAD` | Installable **Upload Studio PWA** (JWT login + refresh rotation or Bearer token, drag-and-drop, camera capture, clipboard paste, Android Share Sheet receiver, public/private uploads, 1-tap signed URLs & asset manager) |
 | `/manifest.webmanifest`, `/sw.js` | `GET`, `HEAD` | PWA manifest with **Web Share Target API** (`POST /upload-share`) + Service Worker handoff |
 | `/llms.txt`, `/llms-full.txt`, `/openapi.yaml` | `GET`, `HEAD` | Concise and full LLM/AEO guides + OpenAPI 3.1 contract |
@@ -258,6 +258,7 @@ cdn/
 │   │   ├── domain/
 │   │   │   ├── asset.ts                      # Branded value objects, sanitization, CdnError
 │   │   │   ├── rateLimit.ts                  # Pure tiered rate-limit policies & IETF headers
+│   │   │   ├── clientIp.ts                   # Rate-limit client key (IPv4 as-is, IPv6 by /64)
 │   │   │   └── ports.ts                      # Outbound port interfaces (incl. RateLimiterPort)
 │   │   ├── application/
 │   │   │   └── cdnService.ts                 # Use cases + SVG CSP sandbox + CORS
@@ -276,6 +277,8 @@ cdn/
 │   │   │   ├── cdn.test.ts                   # End-to-end Worker & security tests
 │   │   │   ├── discovery.test.ts             # Portal, PWA, brand assets & LLM/security discovery tests
 │   │   │   ├── rateLimit.test.ts             # Edge binding & sliding-window fallback tests
+│   │   │   ├── clientIp.test.ts              # IPv4 / IPv6 /64 / IPv4-mapped client keys
+│   │   │   ├── docsPage.test.ts              # /docs pinned Scalar bundle, SRI & CSP
 │   │   │   └── architecture.test.ts          # Hexagonal import-boundary enforcement
 │   │   └── index.ts                          # Composition root
 │   ├── wrangler.jsonc
