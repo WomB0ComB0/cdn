@@ -159,4 +159,76 @@ describe('CDN Edge Rate Limiter (Cloudflare bindings + isolate sliding-window fa
     expect(extractCdnClientKey(spoofedReq, secret)).toBe('ip:203.0.113.9');
     expect(extractCdnClientKey(spoofedReq, undefined)).toBe('ip:203.0.113.9');
   });
+
+  test('keys IPv6 clients by /64 and IPv4-mapped clients by IPv4, from every IP source', () => {
+    const keyFor = (headers: Record<string, string>, secret?: string) =>
+      extractCdnClientKey(new Request('https://cdn.mikeodnis.dev/assets/u1/a.png', { headers }), secret);
+
+    expect(keyFor({ 'cf-connecting-ip': '2001:db8:abcd:12::1' })).toBe('ip:2001:db8:abcd:12::/64');
+    expect(keyFor({ 'cf-connecting-ip': '2001:0DB8:ABCD:0012:9:8:7:6' })).toBe(
+      'ip:2001:db8:abcd:12::/64'
+    );
+    expect(keyFor({ 'cf-connecting-ip': '::ffff:203.0.113.7' })).toBe('ip:203.0.113.7');
+    expect(keyFor({ 'x-real-ip': '2001:db8:1:2:3:4:5:6' })).toBe('ip:2001:db8:1:2::/64');
+    expect(keyFor({ 'x-forwarded-for': '2001:db8:1:2::9, 198.51.100.1' })).toBe(
+      'ip:2001:db8:1:2::/64'
+    );
+
+    const secret = 'gateway-proxy-secret-32-bytes-minimum!';
+    expect(
+      keyFor(
+        {
+          'cf-connecting-ip': '35.1.2.3',
+          'x-gateway-proxy-secret': secret,
+          'x-gateway-client-ip': '2001:db8:ffff:1::abcd',
+        },
+        secret
+      )
+    ).toBe('ip:2001:db8:ffff:1::/64');
+  });
+
+  test('an IPv6 client rotating addresses inside its /64 keeps hitting one bucket', async () => {
+    const perKey = new Map<string, number>();
+    const imgBinding: CfRateLimitBinding = {
+      async limit({ key }) {
+        const n = (perKey.get(key) ?? 0) + 1;
+        perKey.set(key, n);
+        return { success: n <= 2 };
+      },
+    };
+    const env: WorkerEnv = {
+      R2_BUCKET: {
+        async get() {
+          return null;
+        },
+        async head() {
+          return null;
+        },
+      } as unknown as R2Bucket,
+      R2_BUCKET_NAME: 'cdn',
+      RATE_LIMIT_IMG: imgBinding,
+    };
+    const ctx = { waitUntil() {} } as unknown as ExecutionContext;
+    const from = (ip: string) =>
+      worker.fetch(
+        new Request('https://cdn.mikeodnis.dev/img/private/u1/secret.png?w=300', {
+          headers: { 'cf-connecting-ip': ip },
+        }),
+        env,
+        ctx
+      );
+
+    // Allowed requests go on to CdnService (no imgproxy configured here, so not a 429).
+    expect((await from('2001:db8:abcd:12::1')).status).not.toBe(429);
+    expect((await from('2001:db8:abcd:12::2')).status).not.toBe(429);
+    // A third, fresh address in the same /64 is still the same client.
+    expect((await from('2001:db8:abcd:12:a:b:c:d')).status).toBe(429);
+    // Another /64 is another client.
+    expect((await from('2001:db8:abcd:13::1')).status).not.toBe(429);
+
+    expect([...perKey.entries()]).toEqual([
+      ['img:ip:2001:db8:abcd:12::/64', 3],
+      ['img:ip:2001:db8:abcd:13::/64', 1],
+    ]);
+  });
 });

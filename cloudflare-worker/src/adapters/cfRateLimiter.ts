@@ -1,3 +1,4 @@
+import { rateLimitClientIp } from '../domain/clientIp.js';
 import type { RateLimiterMetrics, RateLimiterPort } from '../domain/ports.js';
 import type { CdnRateLimitDecision, CdnRateLimitPolicy, CdnRateLimitTier } from '../domain/rateLimit.js';
 
@@ -188,24 +189,27 @@ function timingSafeEqualString(a: string, b: string): boolean {
  *   every visitor gets their own rate-limit bucket instead of sharing Caddy's egress IP.
  * - Otherwise (direct Cloudflare Custom Domain or direct `*.workers.dev`), ignore
  *   `X-Gateway-Client-IP` and prioritize `CF-Connecting-IP` (overwritten by Cloudflare edge).
+ *
+ * IPv4 clients key on their address; IPv6 clients key on their /64 prefix, so rotating addresses
+ * inside one subnet does not earn fresh buckets (see `rateLimitClientIp`).
  */
 export function extractCdnClientKey(request: Request, gatewayProxySecret?: string): string {
   if (gatewayProxySecret && gatewayProxySecret.length >= 16) {
     const presented = request.headers.get('x-gateway-proxy-secret') || '';
     if (presented && timingSafeEqualString(presented, gatewayProxySecret)) {
       const gwIp = request.headers.get('x-gateway-client-ip')?.trim();
-      if (gwIp) return `ip:${gwIp.slice(0, 64)}`;
+      if (gwIp) return `ip:${rateLimitClientIp(gwIp)}`;
     }
   }
 
   const cfIp = request.headers.get('cf-connecting-ip')?.trim();
-  if (cfIp) return `ip:${cfIp.slice(0, 64)}`;
+  if (cfIp) return `ip:${rateLimitClientIp(cfIp)}`;
 
   const realIp = request.headers.get('x-real-ip')?.trim();
-  if (realIp) return `ip:${realIp.slice(0, 64)}`;
+  if (realIp) return `ip:${rateLimitClientIp(realIp)}`;
 
   const xff = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  if (xff) return `ip:${xff.slice(0, 64)}`;
+  if (xff) return `ip:${rateLimitClientIp(xff)}`;
 
   return 'ip:unknown';
 }

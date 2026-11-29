@@ -210,7 +210,7 @@ curl -sS -X POST ${API_ORIGIN}/v1/media/upload \\
 
 - **SVG / HTML / XML Sandboxing & Attachment Guard**: Any R2 object with \`svg\`, \`html\`, or \`xml\` MIME type is served with \`Content-Security-Policy: default-src 'none'; sandbox\`, active/zip/opaque types force \`Content-Disposition: attachment\`, and every response emits \`X-Content-Type-Options: nosniff\`.
 - **Quarantine & Path Traversal Guard**: \`AssetPath.parse\` rejects \`..\`, \`//\`, null bytes, bidi controls, and backslashes (\`400\`); unconfirmed \`staging/*\` presigned uploads are never servable (\`404\`).
-- **Per-Visitor Rate Limiting**: Tiered Cloudflare native \`ratelimits\` bindings keyed by constant-time verified \`X-Gateway-Proxy-Secret\` + \`X-Gateway-Client-IP\` (or edge \`CF-Connecting-IP\`), with bounded per-isolate sliding-window fallback and IETF \`RateLimit-*\` headers.
+- **Per-Visitor Rate Limiting**: Tiered Cloudflare native \`ratelimits\` bindings keyed by constant-time verified \`X-Gateway-Proxy-Secret\` + \`X-Gateway-Client-IP\` (or edge \`CF-Connecting-IP\`); IPv4 clients key on the address, IPv6 clients on their /64 prefix, with bounded per-isolate sliding-window fallback and IETF \`RateLimit-*\` headers.
 
 ## Error Codes
 

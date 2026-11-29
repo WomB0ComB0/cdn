@@ -35,6 +35,7 @@ import {
   CDN_SW_JS,
   renderCdnDocsPage,
   renderUploadStudioPage,
+  SCALAR_API_REFERENCE_URL,
 } from './pages.js';
 
 const log = Logger.getLogger('[cdn-worker]', {
@@ -93,13 +94,16 @@ const CSP_HTML_UPLOAD = [
   "frame-ancestors 'none'",
 ].join('; ');
 
+// /docs shares an origin with the Upload Studio, so the only third-party script it may run is the
+// exact pinned Scalar bundle (also loaded with SRI). The bundle injects its own CSS as <style>
+// elements and fetches nothing from jsDelivr or Google Fonts at runtime.
 const CSP_HTML_DOCS = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
-  "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com",
-  "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net",
+  `script-src 'self' ${SCALAR_API_REFERENCE_URL}`,
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
   "img-src 'self' data: blob: https:",
-  `connect-src 'self' ${API_ORIGIN} https://cdn.mikeodnis.dev https://cdn.jsdelivr.net`,
+  `connect-src 'self' ${API_ORIGIN} https://cdn.mikeodnis.dev`,
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",

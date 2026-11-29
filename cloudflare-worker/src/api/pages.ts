@@ -271,6 +271,20 @@ const LIGHT_RAYS_HTML = `<div class="light-rays" aria-hidden="true">
     <i style="--ray-left:20.6%;--ray-width:258px;--ray-rotate:12.4deg;--ray-swing:1.9deg;--ray-duration:15.1s;--ray-delay:1.3s;--ray-peak:0.81"></i>
   </div>`;
 
+/**
+ * Scalar API reference bundle for /docs, pinned to one exact npm release and loaded with
+ * Subresource Integrity, because this origin also serves the Upload Studio and its tokens. The
+ * URL points at dist/browser/standalone.js, a file that ships in the npm tarball (jsDelivr makes
+ * the .min.js variant on the fly), so the hash can be checked against the published package.
+ * The /docs CSP allows this exact URL and nothing else on jsDelivr. To upgrade: change the
+ * version, then recompute the hash from the npm tarball's file and from this URL and check that
+ * they agree, e.g. `openssl dgst -sha384 -binary standalone.js | openssl base64 -A`.
+ */
+export const SCALAR_API_REFERENCE_VERSION = '1.85.0';
+export const SCALAR_API_REFERENCE_URL = `https://cdn.jsdelivr.net/npm/@scalar/api-reference@${SCALAR_API_REFERENCE_VERSION}/dist/browser/standalone.js`;
+export const SCALAR_API_REFERENCE_INTEGRITY =
+  'sha384-AFQZ3EtrUL5WZ6bmH4IJDGTnipFpTk1ot4TwMFuHfnV6KGSF31Q2aXGNuyhu0nNZ';
+
 export function renderCdnDocsPage(): string {
   const config = JSON.stringify({
     url: '/openapi.yaml',
@@ -311,7 +325,7 @@ export function renderCdnDocsPage(): string {
 </head>
 <body>
   <script id="api-reference" data-configuration='${config}'></script>
-  <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@latest/dist/browser/standalone.min.js" crossorigin></script>
+  <script src="${SCALAR_API_REFERENCE_URL}" integrity="${SCALAR_API_REFERENCE_INTEGRITY}" crossorigin="anonymous"></script>
 </body>
 </html>`;
 }
