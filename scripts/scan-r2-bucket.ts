@@ -28,6 +28,7 @@ import {
   CopyObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  type GetObjectCommandOutput,
   ListObjectsV2Command,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -96,33 +97,67 @@ async function listLiveKeys(
   return out;
 }
 
-async function quarantineObject(
-  client: S3Client,
+export function isObjectGoneOrChangedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as {
+    name?: unknown;
+    Code?: unknown;
+    $metadata?: { httpStatusCode?: unknown };
+  };
+  const name = typeof err.name === 'string' ? err.name : '';
+  const code = typeof err.Code === 'string' ? err.Code : '';
+  const status = err.$metadata?.httpStatusCode;
+  return (
+    name === 'NoSuchKey' ||
+    name === 'NotFound' ||
+    name === 'PreconditionFailed' ||
+    code === 'NoSuchKey' ||
+    code === 'PreconditionFailed' ||
+    status === 404 ||
+    status === 412
+  );
+}
+
+export async function quarantineObject(
+  client: Pick<S3Client, 'send'>,
   bucket: string,
   key: string,
   sha256: string,
-  reasons: readonly string[]
-): Promise<void> {
+  reasons: readonly string[],
+  etag?: string
+): Promise<boolean> {
   const quarantineKey = `quarantine/${key.replace(/^\/+/, '')}`;
   const encodedSource = `${bucket}/${key
     .split('/')
     .map((seg) => encodeURIComponent(seg))
     .join('/')}`;
-  await client.send(
-    new CopyObjectCommand({
-      Bucket: bucket,
-      CopySource: encodedSource,
-      Key: quarantineKey,
-      MetadataDirective: 'REPLACE',
-      Metadata: {
-        'original-key': key,
-        sha256,
-        'quarantined-at': new Date().toISOString(),
-        'quarantine-reason': reasons.join('; ').slice(0, 512),
-      },
-    })
-  );
+  const trimmedEtag = etag?.trim();
+  try {
+    await client.send(
+      new CopyObjectCommand({
+        Bucket: bucket,
+        CopySource: encodedSource,
+        ...(trimmedEtag ? { CopySourceIfMatch: trimmedEtag } : {}),
+        Key: quarantineKey,
+        MetadataDirective: 'REPLACE',
+        Metadata: {
+          'original-key': key,
+          sha256,
+          'quarantined-at': new Date().toISOString(),
+          'quarantine-reason': reasons.join('; ').slice(0, 512),
+        },
+      })
+    );
+  } catch (error) {
+    // If the object was deleted or replaced with a newer version since scan, abort without
+    // deleting the live key so a clean replacement is never destroyed.
+    if (isObjectGoneOrChangedError(error)) {
+      return false;
+    }
+    throw error;
+  }
   await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+  return true;
 }
 
 async function purgeCloudflareUrls(urls: readonly string[]): Promise<readonly string[]> {
@@ -192,6 +227,8 @@ async function main(): Promise<void> {
   let skippedOversized = 0;
   let quarantinedCount = 0;
 
+  let purgedUrls: readonly string[] = [];
+
   try {
     for (const obj of objects) {
       if (obj.size > MAX_SCAN_OBJECT_BYTES) {
@@ -199,13 +236,22 @@ async function main(): Promise<void> {
         continue;
       }
 
-      const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: obj.key }));
-      const rawBytes = res.Body ? await res.Body.transformToByteArray() : new Uint8Array();
+      let getOut: GetObjectCommandOutput;
+      try {
+        getOut = await client.send(new GetObjectCommand({ Bucket: bucket, Key: obj.key }));
+      } catch (error) {
+        // Object deleted concurrently between ListObjectsV2 and GetObject: skip without aborting scan.
+        if (isObjectGoneOrChangedError(error)) {
+          continue;
+        }
+        throw error;
+      }
+      const rawBytes = getOut.Body ? await getOut.Body.transformToByteArray() : new Uint8Array();
       totalScanned += 1;
 
       const staticScan = scanBufferSecurity({
         filename: path.posix.basename(obj.key),
-        contentType: res.ContentType,
+        contentType: getOut.ContentType,
         bytes: rawBytes,
       });
       const reasons = [...staticScan.findings];
@@ -243,11 +289,19 @@ async function main(): Promise<void> {
       if (reasons.length > 0) {
         let quarantined = false;
         if (shouldQuarantine) {
-          await quarantineObject(client, bucket, obj.key, staticScan.sha256, reasons);
-          quarantined = true;
-          quarantinedCount += 1;
-          if (obj.key.startsWith('assets/')) {
-            urlsToPurge.push(`${CDN_PUBLIC_ORIGIN}/${obj.key}`);
+          quarantined = await quarantineObject(
+            client,
+            bucket,
+            obj.key,
+            staticScan.sha256,
+            reasons,
+            getOut.ETag
+          );
+          if (quarantined) {
+            quarantinedCount += 1;
+            if (obj.key.startsWith('assets/')) {
+              urlsToPurge.push(`${CDN_PUBLIC_ORIGIN}/${obj.key}`);
+            }
           }
         }
         findings.push({
@@ -261,9 +315,16 @@ async function main(): Promise<void> {
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    // Always purge already-quarantined public assets even if a later error interrupts the scan.
+    if (shouldPurge && urlsToPurge.length > 0) {
+      try {
+        purgedUrls = await purgeCloudflareUrls(urlsToPurge);
+      } catch (purgeErr) {
+        console.error('Cloudflare purge after quarantine failed:', describeError(purgeErr));
+      }
+    }
   }
 
-  const purgedUrls = shouldPurge ? await purgeCloudflareUrls(urlsToPurge) : [];
   const report: ScanReport = {
     scannedAt: new Date().toISOString(),
     bucket,
@@ -297,8 +358,10 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error: unknown) => {
-  // Name and message only: an S3 error object can carry the object key from the response body.
-  console.error('R2 continuous security scan failed:', describeError(error));
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((error: unknown) => {
+    // Name and message only: an S3 error object can carry the object key from the response body.
+    console.error('R2 continuous security scan failed:', describeError(error));
+    process.exit(1);
+  });
+}
