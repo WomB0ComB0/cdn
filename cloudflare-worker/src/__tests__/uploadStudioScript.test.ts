@@ -28,4 +28,10 @@ describe('Upload Studio inline script', () => {
     expect(script).toContain("const API = 'https://api.mikeodnis.dev';");
     expect(script).toContain("const CDN = 'https://cdn.mikeodnis.dev';");
   });
+
+  test('detaches in-flight refreshPromise on session change and guards finally identity (TLA-ts regression)', () => {
+    const script = inlineScript();
+    expect(script).toContain('refreshPromise = null;');
+    expect(script).toContain('if (refreshPromise === pending) refreshPromise = null;');
+  });
 });

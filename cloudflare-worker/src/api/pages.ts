@@ -560,22 +560,23 @@ export function renderUploadStudioPage(): string {
       try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch { return null; }
     };
     let sessionEpoch = 0;
+    let refreshPromise = null;
     const saveSession = (next) => {
       sessionEpoch += 1;
+      // Detach any in-flight refresh for a previous session so a new user never coalesces onto it.
+      refreshPromise = null;
       session = next;
       if (next) localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       else localStorage.removeItem(STORAGE_KEY);
       renderAuthState();
     };
 
-    let refreshPromise = null;
-
     async function refreshAccessToken() {
       if (!session?.refresh_token) return false;
       if (!refreshPromise) {
         const currentRefresh = session.refresh_token;
         const startEpoch = sessionEpoch;
-        refreshPromise = fetch(API + '/v1/core/auth/refresh', {
+        const pending = fetch(API + '/v1/core/auth/refresh', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refresh_token: currentRefresh }),
@@ -603,8 +604,9 @@ export function renderUploadStudioPage(): string {
           })
           .catch(() => false)
           .finally(() => {
-            refreshPromise = null;
+            if (refreshPromise === pending) refreshPromise = null;
           });
+        refreshPromise = pending;
       }
       return refreshPromise;
     }
