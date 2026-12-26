@@ -32,25 +32,28 @@ export class IsolateSlidingWindowCounter {
     nowMs: number
   ): { allowed: boolean; remaining: number; resetDeltaSeconds: number } {
     const windowMs = periodSeconds * 1000;
-    const windowStartMs = Math.floor(nowMs / windowMs) * windowMs;
-    const resetDeltaSeconds = Math.max(1, Math.ceil((windowStartMs + windowMs - nowMs) / 1000));
+    const requestedWindowStartMs = Math.floor(nowMs / windowMs) * windowMs;
 
     const existing = this.buckets.get(key);
     let entry: IsolateWindow;
     if (!existing) {
-      entry = { windowStartMs, prevCount: 0, currCount: 0 };
-    } else if (existing.windowStartMs === windowStartMs) {
+      entry = { windowStartMs: requestedWindowStartMs, prevCount: 0, currCount: 0 };
+    } else if (requestedWindowStartMs <= existing.windowStartMs) {
+      // Never regress backwards in time: a late/stale timestamp from an earlier window
+      // must keep the newer window intact rather than wiping its counts.
       entry = existing;
       this.buckets.delete(key);
-    } else if (existing.windowStartMs === windowStartMs - windowMs) {
-      entry = { windowStartMs, prevCount: existing.currCount, currCount: 0 };
+    } else if (existing.windowStartMs === requestedWindowStartMs - windowMs) {
+      entry = { windowStartMs: requestedWindowStartMs, prevCount: existing.currCount, currCount: 0 };
       this.buckets.delete(key);
     } else {
-      entry = { windowStartMs, prevCount: 0, currCount: 0 };
+      entry = { windowStartMs: requestedWindowStartMs, prevCount: 0, currCount: 0 };
       this.buckets.delete(key);
     }
 
-    const elapsed = Math.max(0, nowMs - windowStartMs);
+    const effectiveNowMs = Math.max(nowMs, entry.windowStartMs);
+    const resetDeltaSeconds = Math.max(1, Math.ceil((entry.windowStartMs + windowMs - effectiveNowMs) / 1000));
+    const elapsed = Math.max(0, effectiveNowMs - entry.windowStartMs);
     const weight = Math.max(0, 1 - elapsed / windowMs);
     const est = entry.prevCount * weight + entry.currCount;
 
@@ -128,7 +131,10 @@ export class CloudflareRateLimiter implements RateLimiterPort {
     }
 
     this.isolateFallbackHits += 1;
-    const local = this.fallback.consume(scopedKey, policy.limit, policy.periodSeconds, now);
+    // Capture fresh timestamp after any awaited binding failure so a slow Window-0 error
+    // never falls back with a stale Window-0 timestamp into Window 1.
+    const fallbackNow = this.nowMs();
+    const local = this.fallback.consume(scopedKey, policy.limit, policy.periodSeconds, fallbackNow);
     if (!local.allowed) {
       this.limited429 += 1;
       this.limitedByTier.set(policy.tier, (this.limitedByTier.get(policy.tier) ?? 0) + 1);

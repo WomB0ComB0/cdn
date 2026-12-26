@@ -231,4 +231,43 @@ describe('CDN Edge Rate Limiter (Cloudflare bindings + isolate sliding-window fa
       ['img:ip:2001:db8:abcd:13::/64', 1],
     ]);
   });
+
+  test('does not allow a Window-0 binding failure to reset Window-1 isolate fallback limits (TLA-ts regression)', async () => {
+    let nowMs = 59_500; // Window 0 ([0, 60_000))
+    let rejectSlowBinding!: (err: Error) => void;
+    let calls = 0;
+
+    const binding: CfRateLimitBinding = {
+      limit() {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise((_, reject) => {
+            rejectSlowBinding = reject;
+          });
+        }
+        return Promise.reject(new Error('binding down'));
+      },
+    };
+
+    const counter = new IsolateSlidingWindowCounter(100);
+    const limiter = new CloudflareRateLimiter({ img: binding }, counter, () => nowMs);
+    const policy = { tier: 'img' as const, limit: 2, periodSeconds: 60 as const };
+
+    // Request 1 starts in Window 0 and stalls on the CF binding
+    const slowReq = limiter.check('ip:198.51.100.44', policy);
+
+    // Clock advances into Window 1 ([60_000, 120_000)); fallback fills Window 1 to limit=2
+    nowMs = 61_000;
+    expect((await limiter.check('ip:198.51.100.44', policy)).allowed).toBe(true);
+    expect((await limiter.check('ip:198.51.100.44', policy)).allowed).toBe(true);
+    expect((await limiter.check('ip:198.51.100.44', policy)).allowed).toBe(false);
+
+    // Request 1 now errors in Window 1 and falls back: must NOT wipe Window 1's counter!
+    rejectSlowBinding(new Error('binding timed out'));
+    expect((await slowReq).allowed).toBe(false);
+
+    // Direct out-of-order stale timestamp must also never regress Window 1
+    expect(counter.consume('img:ip:198.51.100.44', 2, 60, 59_000).allowed).toBe(false);
+    expect((await limiter.check('ip:198.51.100.44', policy)).allowed).toBe(false);
+  });
 });
