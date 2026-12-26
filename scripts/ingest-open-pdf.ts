@@ -52,6 +52,22 @@ const CDN_PUBLIC_ORIGIN = (process.env['CDN_BASE_URL'] || 'https://cdn.mikeodnis
   ''
 );
 
+function extractIpv4FromMappedIpv6(lower: string): string | null {
+  // Dotted form: ::ffff:127.0.0.1 or 0:0:0:0:0:ffff:127.0.0.1
+  const dotted = /^(?:::|(?:0+:){5})ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(lower);
+  if (dotted?.[1] && net.isIP(dotted[1]) === 4) {
+    return dotted[1];
+  }
+  // Canonical hex form: ::ffff:7f00:1 or ::ffff:a9fe:a9fe (169.254.169.254)
+  const hex = /^(?:::|(?:0+:){5})ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower);
+  if (hex?.[1] && hex[2]) {
+    const hi = Number.parseInt(hex[1], 16);
+    const lo = Number.parseInt(hex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
+
 export function isPrivateOrReservedIp(ip: string): boolean {
   const family = net.isIP(ip);
   if (family === 4) {
@@ -67,19 +83,37 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   }
   if (family === 6) {
     const lower = ip.toLowerCase();
+    const mappedV4 = extractIpv4FromMappedIpv6(lower);
+    if (mappedV4) {
+      return isPrivateOrReservedIp(mappedV4);
+    }
     return (
       lower === '::1' ||
       lower === '::' ||
       lower.startsWith('fc') ||
       lower.startsWith('fd') ||
-      lower.startsWith('fe80:') ||
-      lower.startsWith('::ffff:127.') ||
-      lower.startsWith('::ffff:10.') ||
-      lower.startsWith('::ffff:169.254.') ||
-      lower.startsWith('::ffff:192.168.')
+      /^fe[89ab][0-9a-f]:/.test(lower) ||
+      lower.startsWith('64:ff9b:') ||
+      lower.startsWith('ff')
     );
   }
   return true;
+}
+
+export function assertSafeHttpsUrl(parsedUrl: URL): void {
+  if (parsedUrl.protocol !== 'https:') {
+    throw new Error(`Only https:// source URLs are allowed (got ${parsedUrl.protocol})`);
+  }
+  if (parsedUrl.username || parsedUrl.password || parsedUrl.port) {
+    throw new Error('Refusing URL with embedded credentials or non-default port');
+  }
+  const bareHost =
+    parsedUrl.hostname.startsWith('[') && parsedUrl.hostname.endsWith(']')
+      ? parsedUrl.hostname.slice(1, -1)
+      : parsedUrl.hostname;
+  if (net.isIP(bareHost)) {
+    throw new Error('Refusing literal IP host');
+  }
 }
 
 export function validateIngestArgs(input: {
@@ -98,15 +132,7 @@ export function validateIngestArgs(input: {
     throw new Error(`Invalid slug ${JSON.stringify(input.slug)}: use lowercase kebab-case [a-z0-9-]`);
   }
   const parsedUrl = new URL(input.url);
-  if (parsedUrl.protocol !== 'https:') {
-    throw new Error(`Only https:// source URLs are allowed (got ${parsedUrl.protocol})`);
-  }
-  if (parsedUrl.username || parsedUrl.password || parsedUrl.port) {
-    throw new Error('Refusing URL with embedded credentials or non-default port');
-  }
-  if (net.isIP(parsedUrl.hostname)) {
-    throw new Error('Refusing literal IP host');
-  }
+  assertSafeHttpsUrl(parsedUrl);
   return { parsedUrl, slug: input.slug, license: input.license };
 }
 
@@ -131,11 +157,22 @@ async function assertPublicHost(hostname: string): Promise<void> {
   }
 }
 
-async function downloadPdfBounded(url: URL): Promise<Uint8Array> {
+export interface DownloadPdfDeps {
+  readonly fetchFn?: typeof fetch;
+  readonly assertHostFn?: (hostname: string) => Promise<void>;
+}
+
+export async function downloadPdfBounded(
+  url: URL,
+  deps: DownloadPdfDeps = {}
+): Promise<Uint8Array> {
+  const fetchFn = deps.fetchFn ?? fetch;
+  const assertHostFn = deps.assertHostFn ?? assertPublicHost;
   let current = url;
   for (let hop = 0; hop <= 3; hop += 1) {
-    await assertPublicHost(current.hostname);
-    const res = await fetch(current.href, {
+    assertSafeHttpsUrl(current);
+    await assertHostFn(current.hostname);
+    const res = await fetchFn(current.href, {
       method: 'GET',
       redirect: 'manual',
       headers: {
@@ -150,9 +187,8 @@ async function downloadPdfBounded(url: URL): Promise<Uint8Array> {
       await res.body?.cancel().catch(() => undefined);
       if (!location) throw new Error(`Redirect (${res.status}) missing Location header`);
       const next = new URL(location, current);
-      if (next.protocol !== 'https:') {
-        throw new Error(`Refusing downgrade redirect to ${next.protocol}`);
-      }
+      // Re-apply full HTTPS/no-creds/default-port/no-literal-IP policy on every redirect hop.
+      assertSafeHttpsUrl(next);
       current = next;
       continue;
     }
@@ -172,15 +208,20 @@ async function downloadPdfBounded(url: URL): Promise<Uint8Array> {
     let total = 0;
     const reader = res.body?.getReader();
     if (!reader) throw new Error('Empty response body');
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_PDF_DOWNLOAD_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(`PDF exceeds ${MAX_PDF_DOWNLOAD_BYTES} byte limit`);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_PDF_DOWNLOAD_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(`PDF exceeds ${MAX_PDF_DOWNLOAD_BYTES} byte limit`);
+        }
+        chunks.push(value);
       }
-      chunks.push(value);
+    } catch (err) {
+      await reader.cancel().catch(() => undefined);
+      throw err;
     }
 
     const combined = new Uint8Array(total);
