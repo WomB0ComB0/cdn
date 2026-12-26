@@ -44,4 +44,11 @@ describe('Upload Studio inline script', () => {
     expect(script).toContain("{ isRefresh: true }");
     expect(script).toContain("$('asset-list').innerHTML = '';");
   });
+
+  test('guards uploadFile and consumeSharedFile against sign-out/account switches and clears queue/share on session change (TLA-ts regression)', () => {
+    const script = inlineScript();
+    expect(script).toContain("$('queue').innerHTML = '';");
+    expect(script).toContain('if (accountEpoch !== startAccountEpoch || !session?.access_token) return;');
+    expect(script).toContain('if (pendingShare !== file || accountEpoch !== startAccountEpoch || !session?.access_token) return;');
+  });
 });

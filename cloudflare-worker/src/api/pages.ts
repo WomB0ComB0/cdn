@@ -571,6 +571,8 @@ export function renderUploadStudioPage(): string {
         accountEpoch += 1;
         assetsRequestSeq += 1;
         assets = [];
+        hideShareCard();
+        $('queue').innerHTML = '';
       }
       session = next;
       if (next) localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -757,6 +759,8 @@ export function renderUploadStudioPage(): string {
     }
 
     async function uploadFile(file, visibility = $('visibility').value) {
+      if (!session?.access_token) return;
+      const startAccountEpoch = accountEpoch;
       const row = document.createElement('div');
       row.className = 'asset-card';
       row.innerHTML = '<div class="asset-meta"><div class="asset-name"></div><div class="asset-sub">Validating signature…</div></div>';
@@ -765,6 +769,7 @@ export function renderUploadStudioPage(): string {
 
       try {
         const validationErr = await preflightValidateFile(file);
+        if (accountEpoch !== startAccountEpoch || !session?.access_token) return;
         if (validationErr) {
           row.querySelector('.asset-sub').textContent = 'Blocked (client pre-flight): ' + validationErr;
           row.querySelector('.asset-sub').style.color = 'var(--down)';
@@ -779,6 +784,7 @@ export function renderUploadStudioPage(): string {
 
         const res = await apiFetch('/v1/media/upload', { method: 'POST', body: form });
         const data = await res.json().catch(() => ({}));
+        if (accountEpoch !== startAccountEpoch || !session?.access_token) return;
         if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
         row.querySelector('.asset-sub').textContent = 'Uploaded → ' + data.url;
         const copyBtn = document.createElement('button');
@@ -790,6 +796,7 @@ export function renderUploadStudioPage(): string {
         toast('Uploaded ' + file.name);
         loadAssets();
       } catch (err) {
+        if (accountEpoch !== startAccountEpoch) return;
         row.querySelector('.asset-sub').textContent = 'Failed: ' + (err.message || err);
         row.querySelector('.asset-sub').style.color = 'var(--down)';
       }
@@ -905,6 +912,7 @@ export function renderUploadStudioPage(): string {
     }
 
     async function showSharedFile(file) {
+      const startAccountEpoch = accountEpoch;
       pendingShare = file;
       $('share-name').textContent = displayName(file.name);
       $('share-meta').textContent = [fmtBytes(file.size), file.type || 'unknown type'].join(' · ');
@@ -912,7 +920,7 @@ export function renderUploadStudioPage(): string {
       $('share-upload-btn').disabled = true;
       $('share-card').classList.remove('hidden');
       const validationErr = await preflightValidateFile(file);
-      if (pendingShare !== file) return;
+      if (pendingShare !== file || accountEpoch !== startAccountEpoch || !session?.access_token) return;
       if (validationErr) {
         $('share-error').textContent = 'Cannot upload: ' + validationErr;
         $('share-error').classList.remove('hidden');
@@ -926,16 +934,18 @@ export function renderUploadStudioPage(): string {
       if (!new URLSearchParams(location.search).has('shared')) return;
       history.replaceState(null, '', '/upload');
       if (!('caches' in window)) return;
+      const startAccountEpoch = accountEpoch;
       try {
         const cache = await caches.open(SHARE_CACHE);
         const res = await cache.match(SHARED_FILE_KEY);
         await cache.delete(SHARED_FILE_KEY);
-        if (!res) return;
+        if (!res || accountEpoch !== startAccountEpoch || !session?.access_token) return;
         if (!isFreshShare(res.headers.get('X-Shared-At'), Date.now())) {
           toast('Discarded an expired shared file');
           return;
         }
         const blob = await res.blob();
+        if (accountEpoch !== startAccountEpoch || !session?.access_token) return;
         const name = decodeURIComponent(res.headers.get('X-Shared-Filename') || 'shared-upload');
         await showSharedFile(new File([blob], name, { type: blob.type }));
       } catch {
