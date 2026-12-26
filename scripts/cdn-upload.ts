@@ -10,9 +10,9 @@
  *   bun run scripts/cdn-upload.ts list
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { assertUploadType, type FileTypeName } from '@resq-systems/security/controls';
 import { sanitizeFilename } from '@resq-systems/security/paths';
 import { containsBidiControls } from '@resq-systems/security/unicode';
@@ -51,25 +51,28 @@ function decodeNumericEntities(input: string): string {
     });
 }
 
-interface Session {
+export interface Session {
   access_token: string;
   refresh_token?: string;
   email?: string;
 }
 
-function loadSession(): Session | null {
-  if (!existsSync(SESSION_PATH)) return null;
+function loadSession(sessionPath: string = SESSION_PATH): Session | null {
+  if (!existsSync(sessionPath)) return null;
   try {
-    return JSON.parse(readFileSync(SESSION_PATH, 'utf8')) as Session;
+    return JSON.parse(readFileSync(sessionPath, 'utf8')) as Session;
   } catch {
     return null;
   }
 }
 
-function saveSession(session: Session): void {
-  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(SESSION_PATH, JSON.stringify(session, null, 2), { mode: 0o600 });
-  chmodSync(SESSION_PATH, 0o600);
+export function saveSession(session: Session, sessionPath: string = SESSION_PATH): void {
+  const dir = dirname(sessionPath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${sessionPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(session, null, 2), { mode: 0o600 });
+  chmodSync(tmpPath, 0o600);
+  renameSync(tmpPath, sessionPath);
 }
 
 function matchesBytes(buf: Uint8Array, offset: number, seq: readonly number[]): boolean {
@@ -183,26 +186,57 @@ async function copyToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
-async function apiFetch(path: string, init: RequestInit = {}, retry = true): Promise<Response> {
-  const session = loadSession();
+export interface ApiFetchDeps {
+  readonly fetchFn?: typeof fetch;
+  readonly loadSessionFn?: () => Session | null;
+  readonly saveSessionFn?: (session: Session) => void;
+  readonly apiOrigin?: string;
+}
+
+export async function apiFetch(
+  path: string,
+  initOrFactory: RequestInit | (() => RequestInit) = {},
+  retry = true,
+  deps: ApiFetchDeps = {}
+): Promise<Response> {
+  const fetchFn = deps.fetchFn ?? fetch;
+  const readSession = deps.loadSessionFn ?? loadSession;
+  const persistSession = deps.saveSessionFn ?? saveSession;
+  const origin = deps.apiOrigin ?? API_ORIGIN;
+
+  const session = readSession();
   if (!session?.access_token) {
     console.error('Not signed in. Run: bun run scripts/cdn-upload.ts login <email>');
     process.exit(1);
   }
+  const init = typeof initOrFactory === 'function' ? initOrFactory() : initOrFactory;
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${session.access_token}`);
-  const res = await fetch(`${API_ORIGIN}${path}`, { ...init, headers });
+  const res = await fetchFn(`${origin}${path}`, { ...init, headers });
   if (res.status === 401 && retry && session.refresh_token) {
-    const ref = await fetch(`${API_ORIGIN}/v1/core/auth/refresh`, {
+    const ref = await fetchFn(`${origin}/v1/core/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: session.refresh_token }),
     });
-    if (ref.ok) {
-      const pair = (await ref.json()) as { access_token: string; refresh_token: string };
-      saveSession({ ...session, access_token: pair.access_token, refresh_token: pair.refresh_token });
-      return apiFetch(path, init, false);
+    if (!ref.ok) {
+      await ref.body?.cancel().catch(() => undefined);
+      return res;
     }
+    const pair = (await ref.json().catch(() => null)) as {
+      access_token?: unknown;
+      refresh_token?: unknown;
+    } | null;
+    if (!pair || typeof pair.access_token !== 'string' || pair.access_token.length === 0) {
+      return res;
+    }
+    await res.body?.cancel().catch(() => undefined);
+    const nextRefresh =
+      typeof pair.refresh_token === 'string' && pair.refresh_token.length > 0
+        ? pair.refresh_token
+        : session.refresh_token;
+    persistSession({ ...session, access_token: pair.access_token, refresh_token: nextRefresh });
+    return apiFetch(path, initOrFactory, false, deps);
   }
   return res;
 }
@@ -267,11 +301,12 @@ async function cmdUpload(args: string[]): Promise<void> {
       process.exit(1);
     }
 
-    const file = Bun.file(filePath);
-    const form = new FormData();
-    form.append('file', file, check.safeName);
-    form.append('visibility', isPrivate ? 'private' : 'public');
-    const res = await apiFetch('/v1/media/upload', { method: 'POST', body: form });
+    const res = await apiFetch('/v1/media/upload', () => {
+      const form = new FormData();
+      form.append('file', Bun.file(filePath), check.safeName);
+      form.append('visibility', isPrivate ? 'private' : 'public');
+      return { method: 'POST', body: form };
+    });
     const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
     if (!res.ok || !body.url) {
       console.error(`Upload failed for ${filePath} (${res.status}): ${body.error || 'unknown'}`);
@@ -287,19 +322,25 @@ async function cmdUpload(args: string[]): Promise<void> {
   }
 }
 
-const [, , subcmd, ...rest] = process.argv;
-if (!subcmd || subcmd === '--help' || subcmd === '-h') {
-  console.log(`cdn.mikeodnis.dev CLI Uploader (@resq-systems/security pre-flight enabled)
+async function runCli(): Promise<void> {
+  const [, , subcmd, ...rest] = process.argv;
+  if (!subcmd || subcmd === '--help' || subcmd === '-h') {
+    console.log(`cdn.mikeodnis.dev CLI Uploader (@resq-systems/security pre-flight enabled)
   bun run scripts/cdn-upload.ts login [email]
   bun run scripts/cdn-upload.ts <file...> [--private] [--copy]
   bun run scripts/cdn-upload.ts list`);
-  process.exit(0);
+    process.exit(0);
+  }
+
+  if (subcmd === 'login') {
+    await cmdLogin(rest[0]);
+  } else if (subcmd === 'list') {
+    await cmdList();
+  } else {
+    await cmdUpload([subcmd, ...rest]);
+  }
 }
 
-if (subcmd === 'login') {
-  await cmdLogin(rest[0]);
-} else if (subcmd === 'list') {
-  await cmdList();
-} else {
-  await cmdUpload([subcmd, ...rest]);
+if (import.meta.main) {
+  await runCli();
 }

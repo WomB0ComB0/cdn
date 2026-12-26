@@ -458,6 +458,7 @@ export async function checkMalwareBazaarHash(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       return { checked: false, malicious: false, provider: null, signature: null };
     }
     const json = (await res.json()) as {
