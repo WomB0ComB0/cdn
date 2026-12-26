@@ -16,14 +16,17 @@ function getHmacKey(secret: string): Promise<CryptoKey> {
     return cachedKeyPromise;
   }
   cachedSecret = secret;
-  cachedKeyPromise = crypto.subtle.importKey(
-    'raw',
-    ENCODER.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  return cachedKeyPromise;
+  const pending = crypto.subtle
+    .importKey('raw', ENCODER.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    .catch((err) => {
+      if (cachedKeyPromise === pending) {
+        cachedSecret = null;
+        cachedKeyPromise = null;
+      }
+      throw err;
+    });
+  cachedKeyPromise = pending;
+  return pending;
 }
 
 export class HmacSignatureVerifier implements SignatureVerifierPort {

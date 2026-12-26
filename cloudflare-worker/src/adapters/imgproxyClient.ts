@@ -32,10 +32,17 @@ function getSigningKey(keyHex: string, keyBytes: Uint8Array): Promise<CryptoKey>
     return cachedKeyPromise;
   }
   cachedKeyHex = keyHex;
-  cachedKeyPromise = crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
-    'sign',
-  ]);
-  return cachedKeyPromise;
+  const pending = crypto.subtle
+    .importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    .catch((err) => {
+      if (cachedKeyPromise === pending) {
+        cachedKeyHex = null;
+        cachedKeyPromise = null;
+      }
+      throw err;
+    });
+  cachedKeyPromise = pending;
+  return pending;
 }
 
 /**
