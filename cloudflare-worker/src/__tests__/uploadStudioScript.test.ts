@@ -51,4 +51,14 @@ describe('Upload Studio inline script', () => {
     expect(script).toContain('if (accountEpoch !== startAccountEpoch || !session?.access_token) return;');
     expect(script).toContain('if (pendingShare !== file || accountEpoch !== startAccountEpoch || !session?.access_token) return;');
   });
+
+  test('guards login-form, Sign 1h, and Delete handlers against stale responses and duplicate deletes (TLA-ts regression)', () => {
+    const script = inlineScript();
+    expect(script).toContain('let loginRequestSeq = 0;');
+    expect(script).toContain('const seq = ++loginRequestSeq;');
+    expect(script).toContain('if (accountEpoch !== startAccountEpoch || seq !== loginRequestSeq) return;');
+    expect(script).toContain('const deletingAssetIds = new Set();');
+    expect(script).toContain('deletingAssetIds.clear();');
+    expect(script).toContain('if (accountEpoch !== startAccountEpoch || !session?.access_token || deletingAssetIds.has(a.id)) return;');
+  });
 });

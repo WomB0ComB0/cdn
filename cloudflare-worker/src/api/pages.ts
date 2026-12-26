@@ -562,7 +562,9 @@ export function renderUploadStudioPage(): string {
     let sessionEpoch = 0;
     let accountEpoch = 0;
     let assetsRequestSeq = 0;
+    let loginRequestSeq = 0;
     let refreshPromise = null;
+    const deletingAssetIds = new Set();
     const saveSession = (next, { isRefresh = false } = {}) => {
       sessionEpoch += 1;
       // Detach any in-flight refresh for a previous session so a new user never coalesces onto it.
@@ -570,6 +572,7 @@ export function renderUploadStudioPage(): string {
       if (!isRefresh) {
         accountEpoch += 1;
         assetsRequestSeq += 1;
+        deletingAssetIds.clear();
         assets = [];
         hideShareCard();
         $('queue').innerHTML = '';
@@ -855,21 +858,34 @@ export function renderUploadStudioPage(): string {
         }
         if (a.visibility === 'private') {
           btns.append(mkBtn('Sign 1h', '', async () => {
+            const startAccountEpoch = accountEpoch;
+            if (!session?.access_token) return;
             const res = await apiFetch('/v1/media/sign', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ asset_id: a.id, expires_in: 3600 }),
             });
+            if (accountEpoch !== startAccountEpoch || !session?.access_token) return;
             if (res.ok) {
               const s = await res.json();
+              if (accountEpoch !== startAccountEpoch || !session?.access_token) return;
               copyText(s.url, 'signed URL');
             } else toast('Sign failed');
           }));
         }
         btns.append(mkBtn('Delete', 'btn-danger', async () => {
+          const startAccountEpoch = accountEpoch;
+          if (!session?.access_token || deletingAssetIds.has(a.id)) return;
           if (!confirm('Delete ' + (a.filename || a.key) + '?')) return;
-          const res = await apiFetch('/v1/media/assets/' + encodeURIComponent(a.id), { method: 'DELETE' });
-          if (res.ok) { toast('Deleted'); loadAssets(); } else toast('Delete failed');
+          if (accountEpoch !== startAccountEpoch || !session?.access_token || deletingAssetIds.has(a.id)) return;
+          deletingAssetIds.add(a.id);
+          try {
+            const res = await apiFetch('/v1/media/assets/' + encodeURIComponent(a.id), { method: 'DELETE' });
+            if (accountEpoch !== startAccountEpoch || !session?.access_token) return;
+            if (res.ok) { toast('Deleted'); loadAssets(); } else toast('Delete failed');
+          } finally {
+            deletingAssetIds.delete(a.id);
+          }
         }));
 
         card.append(thumb, meta, btns);
@@ -967,12 +983,16 @@ export function renderUploadStudioPage(): string {
 
     $('login-form').onsubmit = async (e) => {
       e.preventDefault();
+      const startAccountEpoch = accountEpoch;
+      const seq = ++loginRequestSeq;
       const res = await fetch(API + '/v1/core/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: $('email').value.trim(), password: $('password').value }),
       });
       const data = await res.json().catch(() => ({}));
+      // Ignore stale login responses if another login started or the user switched/cleared sessions.
+      if (accountEpoch !== startAccountEpoch || seq !== loginRequestSeq) return;
       if (!res.ok) { toast(data.error || 'Sign in failed'); return; }
       saveSession(data);
       toast('Signed in');
