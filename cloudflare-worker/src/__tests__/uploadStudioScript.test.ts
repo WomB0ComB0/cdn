@@ -18,7 +18,7 @@ describe('Upload Studio inline script', () => {
 
   test('keeps the regex escapes as written', () => {
     const script = inlineScript();
-    expect(script).toContain(String.raw`/[\u0000-\u001F\u007F؜‎‏‪-‮⁦-⁩]/`);
+    expect(script).toContain(String.raw`/[\u0000-\u001F\u007F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/`);
     expect(script).toContain(String.raw`const HTML_PREFIX_RE = /^\s*(?:<!doctype\s+html|<html\b|<script\b|<iframe\b|<\?php\b)/i;`);
     expect(script).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/);
   });
