@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, test } from 'bun:test';
 import {
   SCALAR_API_REFERENCE_INTEGRITY,
   SCALAR_API_REFERENCE_URL,
@@ -52,6 +52,20 @@ function scripts(html: string): Script[] {
 }
 
 describe('/docs Scalar API reference', () => {
+  beforeEach(() => {
+    (globalThis as unknown as { caches: { default: Cache } }).caches = {
+      default: {
+        async match() {
+          return undefined;
+        },
+        async put() {},
+        async delete() {
+          return false;
+        },
+      } as unknown as Cache,
+    };
+  });
+
   test('pins one exact Scalar release that ships in the npm package', () => {
     expect(SCALAR_API_REFERENCE_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     expect(SCALAR_API_REFERENCE_URL).toBe(
