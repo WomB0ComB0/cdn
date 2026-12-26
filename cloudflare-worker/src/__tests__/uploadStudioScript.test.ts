@@ -34,4 +34,14 @@ describe('Upload Studio inline script', () => {
     expect(script).toContain('refreshPromise = null;');
     expect(script).toContain('if (refreshPromise === pending) refreshPromise = null;');
   });
+
+  test('guards apiFetch retries and loadAssets commits against account switches and stale reloads (TLA-ts regression)', () => {
+    const script = inlineScript();
+    expect(script).toContain('const startAccountEpoch = accountEpoch;');
+    expect(script).toContain('accountEpoch === startAccountEpoch && session?.refresh_token');
+    expect(script).toContain('if (refreshed && accountEpoch === startAccountEpoch) return apiFetch(path, opts, false);');
+    expect(script).toContain('if (accountEpoch !== startAccountEpoch || seq !== assetsRequestSeq || !session?.access_token) return;');
+    expect(script).toContain("{ isRefresh: true }");
+    expect(script).toContain("$('asset-list').innerHTML = '';");
+  });
 });

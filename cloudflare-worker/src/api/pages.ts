@@ -560,15 +560,22 @@ export function renderUploadStudioPage(): string {
       try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch { return null; }
     };
     let sessionEpoch = 0;
+    let accountEpoch = 0;
+    let assetsRequestSeq = 0;
     let refreshPromise = null;
-    const saveSession = (next) => {
+    const saveSession = (next, { isRefresh = false } = {}) => {
       sessionEpoch += 1;
       // Detach any in-flight refresh for a previous session so a new user never coalesces onto it.
       refreshPromise = null;
+      if (!isRefresh) {
+        accountEpoch += 1;
+        assetsRequestSeq += 1;
+        assets = [];
+      }
       session = next;
       if (next) localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       else localStorage.removeItem(STORAGE_KEY);
-      renderAuthState();
+      if (!isRefresh) renderAuthState();
     };
 
     async function refreshAccessToken() {
@@ -599,7 +606,10 @@ export function renderUploadStudioPage(): string {
               }
               return false;
             }
-            saveSession({ ...session, access_token: pair.access_token, refresh_token: pair.refresh_token });
+            saveSession(
+              { ...session, access_token: pair.access_token, refresh_token: pair.refresh_token },
+              { isRefresh: true },
+            );
             return true;
           })
           .catch(() => false)
@@ -612,12 +622,13 @@ export function renderUploadStudioPage(): string {
     }
 
     async function apiFetch(path, opts = {}, retry = true) {
+      const startAccountEpoch = accountEpoch;
       const headers = new Headers(opts.headers || {});
       if (session?.access_token) headers.set('Authorization', 'Bearer ' + session.access_token);
       const res = await fetch(API + path, { ...opts, headers });
-      if (res.status === 401 && retry && session?.refresh_token) {
+      if (res.status === 401 && retry && accountEpoch === startAccountEpoch && session?.refresh_token) {
         const refreshed = await refreshAccessToken();
-        if (refreshed) return apiFetch(path, opts, false);
+        if (refreshed && accountEpoch === startAccountEpoch) return apiFetch(path, opts, false);
       }
       return res;
     }
@@ -631,6 +642,8 @@ export function renderUploadStudioPage(): string {
         $('user-badge').textContent = 'Signed in · ' + (session.user?.email || 'JWT session');
         loadAssets();
         consumeSharedFile();
+      } else {
+        $('asset-list').innerHTML = '';
       }
     }
 
@@ -858,9 +871,12 @@ export function renderUploadStudioPage(): string {
     }
 
     async function loadAssets() {
+      const startAccountEpoch = accountEpoch;
+      const seq = ++assetsRequestSeq;
       const res = await apiFetch('/v1/media/assets?limit=50&offset=0');
       if (!res.ok) return;
       const data = await res.json();
+      if (accountEpoch !== startAccountEpoch || seq !== assetsRequestSeq || !session?.access_token) return;
       assets = data.assets || [];
       renderAssets();
     }
