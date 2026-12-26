@@ -285,4 +285,41 @@ describe('worker /img/ requests', () => {
     expect(`s3://cdn/${cachedKey}`).toBe(source);
     expect(cacheUrl.search).toBe('?w=400&h=0&q=85&f=webp');
   });
+
+  test('cancels upstream imgproxy body stream on error, invalid Content-Type, and HEAD (TLA-ts verified)', async () => {
+    const cases = [
+      { method: 'GET' as const, status: 500, contentType: 'text/plain', expectedStatus: 500, expectCancelled: true },
+      { method: 'GET' as const, status: 200, contentType: 'image/svg+xml', expectedStatus: 502, expectCancelled: true },
+      { method: 'HEAD' as const, status: 200, contentType: 'image/webp', expectedStatus: 200, expectCancelled: true },
+      { method: 'GET' as const, status: 200, contentType: 'image/webp', expectedStatus: 200, expectCancelled: false },
+    ];
+
+    for (const tc of cases) {
+      let cancelled = false;
+      const trackedBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+
+      globalThis.fetch = (async () =>
+        new Response(trackedBody, {
+          status: tc.status,
+          headers: { 'Content-Type': tc.contentType },
+        })) as unknown as typeof fetch;
+      (globalThis as unknown as { caches: { default: Cache } }).caches = { default: createRecordingCache() };
+
+      const res = await worker.fetch(
+        new Request('https://cdn.test/img/assets/u1/photo.png?w=200', { method: tc.method }),
+        imgEnv(),
+        ctx
+      );
+      expect(res.status).toBe(tc.expectedStatus);
+      expect(cancelled).toBe(tc.expectCancelled);
+    }
+  });
 });

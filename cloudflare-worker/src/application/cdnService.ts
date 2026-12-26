@@ -30,6 +30,15 @@ export interface CdnServiceDeps {
   readonly config: CdnServiceConfig;
 }
 
+async function cancelBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
+  if (!body) return;
+  try {
+    await body.cancel();
+  } catch {
+    // Ignore already-closed/errored stream cancel failures on teardown.
+  }
+}
+
 export class CdnService {
   constructor(private readonly deps: CdnServiceDeps) {}
 
@@ -160,11 +169,13 @@ export class CdnService {
     const canonicalMime = `image/${transform.format === 'jpg' ? 'jpeg' : transform.format}`;
     const upstream = await this.deps.imageProxy.fetchTransformed(method, transform, `${canonicalMime},*/*`);
     if (!upstream.ok) {
+      await cancelBody(upstream.body);
       throw new CdnError(upstream.status, 'Image processing failed');
     }
 
     const upstreamCT = (upstream.headers.get('Content-Type') || '').toLowerCase();
     if (!upstreamCT.startsWith('image/') || upstreamCT.includes('svg')) {
+      await cancelBody(upstream.body);
       throw new CdnError(502, 'Invalid upstream image content type');
     }
 
@@ -180,6 +191,10 @@ export class CdnService {
     headers.set('CDN-Cache-Control', `public, max-age=${ttl}`);
     applySecurityHeaders(headers);
     applyCorsHeaders(headers);
+
+    if (method === 'HEAD') {
+      await cancelBody(upstream.body);
+    }
 
     const response = new Response(method === 'HEAD' ? null : upstream.body, {
       status: upstream.status,
