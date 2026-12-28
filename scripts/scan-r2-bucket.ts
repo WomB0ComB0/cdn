@@ -160,26 +160,41 @@ export async function quarantineObject(
   return true;
 }
 
-async function purgeCloudflareUrls(urls: readonly string[]): Promise<readonly string[]> {
-  const zoneId = process.env['CLOUDFLARE_ZONE_ID']?.trim();
-  const apiToken = process.env['CLOUDFLARE_API_TOKEN']?.trim();
+export async function purgeCloudflareUrls(
+  urls: readonly string[],
+  options: {
+    readonly zoneId?: string;
+    readonly apiToken?: string;
+    readonly fetcher?: typeof fetch;
+  } = {}
+): Promise<readonly string[]> {
+  const zoneId = (options.zoneId ?? process.env['CLOUDFLARE_ZONE_ID'])?.trim();
+  const apiToken = (options.apiToken ?? process.env['CLOUDFLARE_API_TOKEN'])?.trim();
+  const fetcher = options.fetcher ?? fetch;
   if (!zoneId || !apiToken || urls.length === 0) return [];
 
   const purged: string[] = [];
   // Cloudflare purge_cache accepts up to 30 URLs per request.
   for (let i = 0; i < urls.length; i += 30) {
     const chunk = urls.slice(i, i + 30);
-    const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ files: chunk }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (res.ok) {
-      purged.push(...chunk);
+    let res: Response | undefined;
+    try {
+      res = await fetcher(`https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ files: chunk }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        purged.push(...chunk);
+      }
+    } catch (err) {
+      console.error('Cloudflare purge batch failed:', describeError(err));
+    } finally {
+      void res?.body?.cancel().catch(() => undefined);
     }
   }
   return purged;

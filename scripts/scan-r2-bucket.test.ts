@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { CopyObjectCommand, DeleteObjectCommand, type S3Client } from '@aws-sdk/client-s3';
-import { isObjectGoneOrChangedError, quarantineObject } from './scan-r2-bucket.js';
+import {
+  isObjectGoneOrChangedError,
+  purgeCloudflareUrls,
+  quarantineObject,
+} from './scan-r2-bucket.js';
 
 describe('R2 bucket scanner quarantine safety (TLA-ts regression)', () => {
   test('pins CopySourceIfMatch to the scanned ETag before deleting the live key', async () => {
@@ -96,5 +100,44 @@ describe('R2 bucket scanner quarantine safety (TLA-ts regression)', () => {
     await expect(
       quarantineObject(client, 'cdn-bucket', 'assets/u1/outage.png', 'abc123', ['pdf:js'], '"etag-v1"')
     ).rejects.toThrow('InternalError');
+  });
+
+  test('purgeCloudflareUrls cancels every response body and isolates throwing batches', async () => {
+    const cancelledCounts = [0, 0];
+    const makeTrackedResponse = (status: number, idx: number) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"success":true}'));
+        },
+        cancel() {
+          cancelledCounts[idx] = (cancelledCounts[idx] ?? 0) + 1;
+        },
+      });
+      return new Response(body, { status });
+    };
+
+    const urls = Array.from({ length: 65 }, (_, i) => `https://cdn.example/assets/file-${i}.png`);
+    let call = 0;
+    const fetcher = (async () => {
+      call += 1;
+      if (call === 1) return makeTrackedResponse(200, 0);
+      if (call === 2) throw new Error('network timeout');
+      return makeTrackedResponse(200, 1);
+    }) as unknown as typeof fetch;
+
+    const purged = await purgeCloudflareUrls(urls, {
+      zoneId: 'zone-1',
+      apiToken: 'tok-1',
+      fetcher,
+    });
+
+    await Promise.resolve();
+    // Batch 1 (30 URLs) and Batch 3 (5 URLs) succeeded even though Batch 2 threw.
+    expect(call).toBe(3);
+    expect(purged).toHaveLength(35);
+    expect(purged[0]).toBe('https://cdn.example/assets/file-0.png');
+    expect(purged[34]).toBe('https://cdn.example/assets/file-64.png');
+    // Both response bodies were cancelled.
+    expect(cancelledCounts).toEqual([1, 1]);
   });
 });
